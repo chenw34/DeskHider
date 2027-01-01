@@ -5,6 +5,7 @@
 #include "../src/Core.h"
 #include "../src/Coverage.h"
 #include "../src/Hooks.h"
+#include "../src/SettingsDialog.h"
 
 static int g_fail = 0;
 
@@ -564,6 +565,48 @@ static void TestIdleInputMode() {
     CHECK(!hooks::IsMouseActivityMessage(WM_MBUTTONUP, IdleInputMode::Buttons));
 }
 
+static void TestSettingsLayout() {
+    // 工作区足够大时保持显示器原生 DPI
+    CHECK(settings_layout::FitDpi(144, 2560, 1400, 16, 53, 540, 666) == 144);
+    CHECK(settings_layout::FitDpi(96, 1366, 728, 16, 39, 540, 666) == 96);
+    // 高缩放 / 低分辨率下按可用工作区缩小
+    CHECK(settings_layout::FitDpi(120, 1366, 728, 16, 40, 540, 666) == 99);
+    CHECK(settings_layout::FitDpi(96, 1280, 680, 16, 39, 540, 666) == 92);
+    CHECK(settings_layout::FitDpi(144, 1920, 1040, 16, 53, 540, 666) == 142);
+    CHECK(settings_layout::FitDpi(96, 800, 560, 16, 39, 540, 666) == 75);
+    // 工作区极小也不返回 0
+    CHECK(settings_layout::FitDpi(96, 100, 100, 16, 39, 540, 666) == 48);
+
+    // 计算出的有效 DPI 下，客户区（四舍五入）加原生边框不超过工作区
+    const struct {
+        UINT monitorDpi;
+        int workW, workH, frameW, frameH, logicalW, logicalH;
+    } fitCases[] = {
+        {144, 2560, 1400, 16, 53, 540, 666}, {96, 1366, 768, 16, 39, 540, 666},
+        {120, 1366, 728, 16, 40, 540, 666},  {96, 1280, 680, 16, 39, 540, 666},
+        {144, 1920, 1040, 16, 53, 540, 666}, {96, 800, 560, 16, 39, 540, 666},
+    };
+    for (const auto& fc : fitCases) {
+        const UINT d = settings_layout::FitDpi(fc.monitorDpi, fc.workW, fc.workH, fc.frameW, fc.frameH, fc.logicalW,
+                                              fc.logicalH);
+        const int clientW = MulDiv(fc.logicalW, static_cast<int>(d), 96);
+        const int clientH = MulDiv(fc.logicalH, static_cast<int>(d), 96);
+        CHECK(clientW + fc.frameW <= fc.workW);
+        CHECK(clientH + fc.frameH <= fc.workH);
+    }
+
+    int x = 0;
+    int y = 0;
+    settings_layout::CenterInWorkArea(RECT{0, 0, 2560, 1400}, 832, 1054, x, y);
+    CHECK(x == 864 && y == 173);
+    // 左侧副屏的负坐标不能被挪回主屏
+    settings_layout::CenterInWorkArea(RECT{-1920, 0, 0, 1080}, 832, 1054, x, y);
+    CHECK(x == -1376 && y == 13);
+    // 窗口略大于工作区时贴紧工作区左上角
+    settings_layout::CenterInWorkArea(RECT{0, 0, 500, 500}, 600, 600, x, y);
+    CHECK(x == 0 && y == 0);
+}
+
 static void TestDefaultConfig() {
     AppConfig cfg = DefaultConfig();
     CHECK(cfg.core.enabled && cfg.core.idleMs == 60000);
@@ -703,6 +746,7 @@ int main() {
     TestCycleHideCustomOrder();
     TestCursorHidden();
     TestIdleInputMode();
+    TestSettingsLayout();
     TestDefaultConfig();
     TestConfigIo();
 

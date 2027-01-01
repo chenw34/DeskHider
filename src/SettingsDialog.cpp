@@ -16,12 +16,14 @@ enum : int {
     IDC_CHK_SKIPFS,
     IDC_CHK_HIDECURSOR = 2007,
     IDC_EDIT_IDLE_SEC = 2008,
+    IDC_CHK_SKIPCOVER = 2009,
     IDC_HK_TRIGGER = 2010,
     IDC_CMB_TARGET,
     IDC_CMB_MOUSE,
     IDC_HK_ALL,
     IDC_HK_ICONS,
     IDC_HK_TASKBAR,
+    IDC_CMB_IDLEINPUT = 2016,
     IDC_HINT_MODE = 2020,
     IDC_HINT_IDLE,
     IDC_HINT_TRIGGER,
@@ -36,7 +38,7 @@ enum : int {
 
 // 96 DPI 下的逻辑尺寸；实际创建时按目标显示器 DPI 等比缩放
 constexpr int kClientW = 540;
-constexpr int kClientH = 638;
+constexpr int kClientH = 666;
 
 constexpr COLORREF kHintColor = RGB(100, 100, 100);
 
@@ -55,6 +57,7 @@ struct Ctx {
     HWND lblSecUnit = nullptr;
     HWND lblHideOnIdle = nullptr;
     HWND lblMode = nullptr;
+    HWND lblIdleInput = nullptr;
     HWND lblTarget = nullptr;
     HWND lblOrder = nullptr;
     HWND arrow1 = nullptr;
@@ -90,7 +93,7 @@ bool IsHintId(int id) {
 
 void BuildControls(Ctx& c) {
     // ---- 空闲自动隐藏 ----
-    Add(c, L"BUTTON", L"空闲自动隐藏", BS_GROUPBOX, 0, 16, 10, 508, 232, true);
+    Add(c, L"BUTTON", L"空闲自动隐藏", BS_GROUPBOX, 0, 16, 10, 508, 260, true);
     Add(c, L"BUTTON", L"启用空闲自动隐藏（鼠标、键盘无操作超过设定时间后自动隐藏）",
         BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CHK_ENABLE, 28, 32, 484, 22);
     c.lblIdle = Add(c, L"STATIC", L"无操作时间：", 0, 0, 46, 60, 110, 18);
@@ -113,21 +116,29 @@ void BuildControls(Ctx& c) {
         22);
     Add(c, L"BUTTON", L"隐藏桌面时同时隐藏鼠标光标", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CHK_HIDECURSOR, 252, 176,
         240, 22);
-    Add(c, L"STATIC", L"自动隐藏后，移动鼠标或按任意键即可恢复；手动隐藏需再次手动切换恢复。隐藏期间光标同时隐藏，有输入即显示，桌面仍隐藏时无操作达设定时间后再次隐藏。", 0,
-        IDC_HINT_IDLE, 46, 200, 466, 40);
+    Add(c, L"BUTTON", L"分屏铺满时暂停所有隐藏", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CHK_SKIPCOVER, 46, 200, 158,
+        22);
+    c.lblIdleInput = Add(c, L"STATIC", L"空闲输入：", 0, 0, 210, 203, 66, 18);
+    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_IDLEINPUT, 278, 199, 224, 140);
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_IDLEINPUT, CB_ADDSTRING, 0,
+                        reinterpret_cast<LPARAM>(L"鼠标移动、按键、滚轮与键盘"));
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_IDLEINPUT, CB_ADDSTRING, 0,
+                        reinterpret_cast<LPARAM>(L"仅鼠标按键、滚轮与键盘按下"));
+    Add(c, L"STATIC", L"自动隐藏后，有输入即恢复；手动隐藏需再次手动切换恢复。隐藏期间光标同时隐藏，桌面仍隐藏时无操作达设定时间后再次隐藏。", 0,
+        IDC_HINT_IDLE, 46, 228, 466, 36);
 
     // ---- 快捷切换（可配置触发快捷键） ----
-    Add(c, L"BUTTON", L"快捷切换", BS_GROUPBOX, 0, 16, 252, 508, 170, true);
-    Add(c, L"STATIC", L"触发快捷键：", 0, 0, 46, 278, 90, 18);
-    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_TRIGGER, 138, 274, 160, 24);
-    Add(c, L"STATIC", L"鼠标按键：", 0, 0, 310, 278, 64, 18);
-    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_MOUSE, 378, 274, 130, 140);
+    Add(c, L"BUTTON", L"快捷切换", BS_GROUPBOX, 0, 16, 280, 508, 170, true);
+    Add(c, L"STATIC", L"触发快捷键：", 0, 0, 46, 306, 90, 18);
+    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_TRIGGER, 138, 302, 160, 24);
+    Add(c, L"STATIC", L"鼠标按键：", 0, 0, 310, 306, 64, 18);
+    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_MOUSE, 378, 302, 130, 140);
     SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"不使用"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"中键"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"X1（后退侧键）"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"X2（前进侧键）"));
-    c.lblTarget = Add(c, L"STATIC", L"按下时切换：", 0, 0, 46, 308, 110, 18);
-    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_TARGET, 160, 304, 330, 140);
+    c.lblTarget = Add(c, L"STATIC", L"按下时切换：", 0, 0, 46, 336, 110, 18);
+    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_TARGET, 160, 332, 330, 140);
     SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET, CB_ADDSTRING, 0,
                         reinterpret_cast<LPARAM>(L"隐藏 / 显示桌面图标和任务栏（默认）"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"仅隐藏 / 显示桌面图标"));
@@ -135,43 +146,43 @@ void BuildControls(Ctx& c) {
     SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET, CB_ADDSTRING, 0,
                         reinterpret_cast<LPARAM>(L"循环隐藏：按下方顺序循环切换"));
     Add(c, L"STATIC", L"键盘快捷键在框内直接录制，鼠标按键在下拉中选择，两者可同时生效，任一触发即可（均不设置则不启用）；键盘快捷键至少含 Ctrl 或 Alt 之一（Shift 可附加）。自动隐藏时按一下只唤醒桌面，不会再次隐藏。", 0,
-        IDC_HINT_TRIGGER, 46, 334, 466, 32);
+        IDC_HINT_TRIGGER, 46, 362, 466, 32);
     // 循环顺序（仅当“按下时切换”选择“循环隐藏”时可用）
-    c.lblOrder = Add(c, L"STATIC", L"循环顺序：", 0, 0, 46, 371, 66, 18);
+    c.lblOrder = Add(c, L"STATIC", L"循环顺序：", 0, 0, 46, 399, 66, 18);
     {
         static const wchar_t* const kOrderItems[4] = {L"图标", L"任务栏", L"全部隐藏", L"全部显示"};
         const int orderX[4] = {112, 214, 316, 418};
         for (int i = 0; i < 4; ++i) {
             const int id = IDC_CMB_ORDER1 + i;
-            Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, id, orderX[i], 366, 86, 140);
+            Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, id, orderX[i], 394, 86, 140);
             for (const wchar_t* item : kOrderItems) {
                 SendDlgItemMessageW(c.hwnd, id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
             }
         }
-        c.arrow1 = Add(c, L"STATIC", L"→", 0, 0, 199, 370, 14, 18);
-        c.arrow2 = Add(c, L"STATIC", L"→", 0, 0, 301, 370, 14, 18);
-        c.arrow3 = Add(c, L"STATIC", L"→", 0, 0, 403, 370, 14, 18);
+        c.arrow1 = Add(c, L"STATIC", L"→", 0, 0, 199, 398, 14, 18);
+        c.arrow2 = Add(c, L"STATIC", L"→", 0, 0, 301, 398, 14, 18);
+        c.arrow3 = Add(c, L"STATIC", L"→", 0, 0, 403, 398, 14, 18);
         Add(c, L"STATIC", L"每次按下按此顺序循环切换；四个步骤须各出现一次（不能重复）。", 0, IDC_HINT_ORDER, 46,
-            394, 466, 18);
+            422, 466, 18);
     }
 
     // ---- 全局快捷键 ----
-    Add(c, L"BUTTON", L"全局快捷键", BS_GROUPBOX, 0, 16, 432, 508, 152, true);
-    Add(c, L"STATIC", L"隐藏 / 恢复全部（图标+任务栏）：", 0, 0, 46, 456, 244, 18);
-    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_ALL, 300, 452, 180, 24);
-    Add(c, L"STATIC", L"隐藏 / 显示桌面图标：", 0, 0, 46, 486, 244, 18);
-    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_ICONS, 300, 482, 180, 24);
-    Add(c, L"STATIC", L"隐藏 / 显示任务栏：", 0, 0, 46, 516, 244, 18);
-    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_TASKBAR, 300, 512, 180, 24);
+    Add(c, L"BUTTON", L"全局快捷键", BS_GROUPBOX, 0, 16, 460, 508, 152, true);
+    Add(c, L"STATIC", L"隐藏 / 恢复全部（图标+任务栏）：", 0, 0, 46, 484, 244, 18);
+    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_ALL, 300, 480, 180, 24);
+    Add(c, L"STATIC", L"隐藏 / 显示桌面图标：", 0, 0, 46, 514, 244, 18);
+    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_ICONS, 300, 510, 180, 24);
+    Add(c, L"STATIC", L"隐藏 / 显示任务栏：", 0, 0, 46, 544, 244, 18);
+    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_TASKBAR, 300, 540, 180, 24);
     Add(c, L"STATIC",
         L"在热键框内直接按组合键录制，清空即取消绑定（至少含 Ctrl 或 Alt 之一，Shift 可附加）。应急恢复："
         L"Ctrl+Alt+Shift+D（固定）。",
-        0, IDC_HINT_HK, 46, 544, 466, 32);
+        0, IDC_HINT_HK, 46, 572, 466, 32);
 
     // ---- 按钮 ----
-    Add(c, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_DEFAULTS, 16, 596, 96, 30);
-    Add(c, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 352, 596, 80, 30);
-    Add(c, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 444, 596, 80, 30);
+    Add(c, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_DEFAULTS, 16, 624, 96, 30);
+    Add(c, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 352, 624, 80, 30);
+    Add(c, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 444, 624, 80, 30);
 }
 
 HotkeySpec ReadHotkeyControl(HWND hHot) {
@@ -211,7 +222,10 @@ void LoadValues(const Ctx& c, const AppConfig& cfg) {
     CheckDlgButton(h, IDC_CHK_ICONS, cfg.core.hideIconsOnIdle ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(h, IDC_CHK_TASKBAR, cfg.core.hideTaskbarOnIdle ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(h, IDC_CHK_SKIPFS, cfg.core.skipFullscreen ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(h, IDC_CHK_SKIPCOVER, cfg.core.skipWhenScreenCovered ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(h, IDC_CHK_HIDECURSOR, cfg.core.hideCursor ? BST_CHECKED : BST_UNCHECKED);
+    SendDlgItemMessageW(h, IDC_CMB_IDLEINPUT, CB_SETCURSEL,
+                        cfg.idleInput == IdleInputMode::Buttons ? 1 : 0, 0);
     SendDlgItemMessageW(h, IDC_CMB_MODE, CB_SETCURSEL, cfg.taskbarMode == TaskbarMode::AutoHide ? 1 : 0, 0);
     WriteHotkeyControl(h, IDC_HK_TRIGGER, cfg.hkTrigger);
     SendDlgItemMessageW(h, IDC_CMB_MOUSE, CB_SETCURSEL, static_cast<WPARAM>(cfg.mouseTrigger), 0);
@@ -230,7 +244,7 @@ void UpdateEnabled(const Ctx& c) {
     const HWND h = c.hwnd;
     const BOOL autoOn = IsDlgButtonChecked(h, IDC_CHK_ENABLE) == BST_CHECKED;
     for (const int id : {IDC_EDIT_IDLE_MIN, IDC_EDIT_IDLE_SEC, IDC_CHK_ICONS, IDC_CHK_TASKBAR, IDC_CMB_MODE,
-                         IDC_CHK_SKIPFS}) {
+                         IDC_CHK_SKIPFS, IDC_CHK_SKIPCOVER, IDC_CMB_IDLEINPUT}) {
         EnableWindow(GetDlgItem(h, id), autoOn);
     }
     EnableWindow(c.lblIdle, autoOn);
@@ -238,6 +252,7 @@ void UpdateEnabled(const Ctx& c) {
     EnableWindow(c.lblSecUnit, autoOn);
     EnableWindow(c.lblHideOnIdle, autoOn);
     EnableWindow(c.lblMode, autoOn);
+    EnableWindow(c.lblIdleInput, autoOn);
 
     // 键盘快捷键与鼠标按键都未设置时，目标与循环顺序置灰
     const BOOL keyOn = !ReadHotkeyControl(GetDlgItem(h, IDC_HK_TRIGGER)).Empty();
@@ -314,7 +329,10 @@ bool ReadAndValidate(Ctx& c) {
     cfg.core.hideIconsOnIdle = IsDlgButtonChecked(h, IDC_CHK_ICONS) == BST_CHECKED;
     cfg.core.hideTaskbarOnIdle = IsDlgButtonChecked(h, IDC_CHK_TASKBAR) == BST_CHECKED;
     cfg.core.skipFullscreen = IsDlgButtonChecked(h, IDC_CHK_SKIPFS) == BST_CHECKED;
+    cfg.core.skipWhenScreenCovered = IsDlgButtonChecked(h, IDC_CHK_SKIPCOVER) == BST_CHECKED;
     cfg.core.hideCursor = IsDlgButtonChecked(h, IDC_CHK_HIDECURSOR) == BST_CHECKED;
+    const LRESULT idleInputSel = SendDlgItemMessageW(h, IDC_CMB_IDLEINPUT, CB_GETCURSEL, 0, 0);
+    cfg.idleInput = (idleInputSel == 1) ? IdleInputMode::Buttons : IdleInputMode::Any;
     const LRESULT modeSel = SendDlgItemMessageW(h, IDC_CMB_MODE, CB_GETCURSEL, 0, 0);
     cfg.taskbarMode = (modeSel == 1) ? TaskbarMode::AutoHide : TaskbarMode::Full;
     cfg.hkTrigger = hkTrigger;
@@ -419,8 +437,7 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-UINT DpiForPoint(POINT pt) {
-    const HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+UINT DpiForMonitor(HMONITOR mon) {
     UINT dpiX = 96;
     UINT dpiY = 96;
     if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX != 0) return dpiX;
@@ -443,28 +460,34 @@ bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, A
     wc.lpszClassName = kDlgClass;
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
 
-    // 居中到鼠标所在的显示器工作区，并按该显示器的 DPI 等比缩放
+    // 居中到鼠标所在的显示器工作区；空间不足时按有效 DPI 等比缩小，避免窗口 / 按钮超出屏幕
     POINT pt{};
     GetCursorPos(&pt);
-    ctx.dpi = DpiForPoint(pt);
+    const HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    const UINT monitorDpi = DpiForMonitor(mon);
 
     const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     const DWORD exStyle = WS_EX_DLGMODALFRAME;
+    RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(mon, &mi)) work = mi.rcWork;
+
+    // 标题栏和边框按显示器原生 DPI 绘制，先取得它们占用的外框尺寸
+    RECT frame{0, 0, 0, 0};
+    AdjustWindowRectExForDpi(&frame, style, FALSE, exStyle, monitorDpi);
+    const int frameW = frame.right - frame.left;
+    const int frameH = frame.bottom - frame.top;
+    const int workW = work.right - work.left;
+    const int workH = work.bottom - work.top;
+    ctx.dpi = settings_layout::FitDpi(monitorDpi, workW, workH, frameW, frameH, kClientW, kClientH);
+
     RECT rc{0, 0, S(ctx, kClientW), S(ctx, kClientH)};
-    AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+    AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, monitorDpi);
     const int wndW = rc.right - rc.left;
     const int wndH = rc.bottom - rc.top;
-
-    int x = (GetSystemMetrics(SM_CXSCREEN) - wndW) / 2;
-    int y = (GetSystemMetrics(SM_CYSCREEN) - wndH) / 2;
-    MONITORINFO mi{sizeof(mi)};
-    if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
-        const RECT& wa = mi.rcWork;
-        x = wa.left + ((wa.right - wa.left) - wndW) / 2;
-        y = wa.top + ((wa.bottom - wa.top) - wndH) / 2;
-    }
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
+    int x = 0;
+    int y = 0;
+    settings_layout::CenterInWorkArea(work, wndW, wndH, x, y);
 
     HWND hwnd = CreateWindowExW(exStyle, kDlgClass, L"DeskHider 设置", style, x, y, wndW, wndH, owner, nullptr,
                                 hInst, &ctx);
