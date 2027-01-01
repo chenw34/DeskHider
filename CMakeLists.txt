@@ -34,10 +34,11 @@ add_executable(DeskHider WIN32
 target_include_directories(DeskHider PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(DeskHider PRIVATE ${COMMON_DEFS})
 target_compile_options(DeskHider PRIVATE ${COMMON_OPTIONS})
-target_link_libraries(DeskHider PRIVATE user32 shell32 advapi32 gdi32 comctl32 shcore dwmapi wtsapi32 winhttp)
+target_link_libraries(DeskHider PRIVATE user32 shell32 advapi32 gdi32 comctl32 shcore dwmapi wtsapi32 winhttp delayimp)
 if(MSVC)
   # 清单由 resource.rc 嵌入（Common Controls v6 + Per-Monitor V2 DPI），禁用链接器自动生成
-  target_link_options(DeskHider PRIVATE /MANIFEST:NO)
+  # winhttp 仅在手动检查更新时使用；comctl32 仅在打开设置窗口时使用，延迟加载以降低常驻工作集
+  target_link_options(DeskHider PRIVATE /MANIFEST:NO /DELAYLOAD:winhttp.dll /DELAYLOAD:comctl32.dll)
 endif()
 
 add_executable(core_tests tests/core_tests.cpp src/Core.cpp src/Config.cpp src/UpdateChecker.cpp)

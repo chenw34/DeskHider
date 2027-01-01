@@ -1,6 +1,5 @@
 #include "App.h"
 
-#include <commctrl.h>
 #include <shellapi.h>
 #include <strsafe.h>
 #include <wtsapi32.h>
@@ -78,9 +77,6 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
     shell::ShowTaskbars();
     shell::ForceRestoreCursor();
     taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
-
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES | ICC_HOTKEY_CLASS};
-    InitCommonControlsEx(&icc);
 
     icon_ = static_cast<HICON>(LoadImageW(hInst_, MAKEINTRESOURCEW(kTrayIconRes), IMAGE_ICON,
                                          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
@@ -193,7 +189,10 @@ LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case kMsgUpdateResult: {
             std::unique_ptr<update::CheckResult> result(reinterpret_cast<update::CheckResult*>(lp));
             updateChecking_ = false;
-            if (result) HandleUpdateResult(*result);
+            const HWND dialog = updateDialog_;
+            updateDialog_ = nullptr;
+            if (dialog && IsWindow(dialog)) SendMessageW(dialog, kSettingsMsgUpdateDone, 0, 0);
+            if (result) HandleUpdateResult(*result, dialog);
             return 0;
         }
         case WM_APP_CLI:
@@ -458,7 +457,11 @@ void App::OpenSettings() {
     AfterStateChange();
 
     AppConfig edited = cfg_;
-    const bool ok = ShowSettingsDialog(hInst_, hwnd_, cfg_, edited);
+    SettingsDialogCallbacks callbacks;
+    callbacks.checkForUpdates = [this](HWND dialog) { return CheckForUpdates(dialog); };
+    callbacks.isUpdateChecking = [this]() { return updateChecking_; };
+    const bool ok = ShowSettingsDialog(hInst_, hwnd_, cfg_, edited, callbacks);
+    if (updateDialog_ && !IsWindow(updateDialog_)) updateDialog_ = nullptr;
     if (ok) {
         cfg_ = edited;
         const bool saved = SaveConfig(cfg_);
@@ -661,8 +664,9 @@ void App::HandleMenuCommand(UINT cmd) {
 
 // ---------------- 检查更新 ----------------
 
-void App::CheckForUpdates() {
-    if (updateChecking_) return;
+bool App::CheckForUpdates(HWND dialog) {
+    if (dialog && IsWindow(dialog)) updateDialog_ = dialog;
+    if (updateChecking_) return true;
     updateChecking_ = true;
     if (trayAdded_) NotifyBalloon(L"DeskHider", L"正在检查更新...");
     const HWND hwnd = hwnd_;
@@ -683,36 +687,40 @@ void App::CheckForUpdates() {
         }).detach();
     } catch (...) {
         updateChecking_ = false;
+        if (updateDialog_ == dialog) updateDialog_ = nullptr;
         logger::Error(L"Failed to start update check thread");
         if (trayAdded_) NotifyBalloon(L"DeskHider", L"无法启动检查更新。");
+        return false;
     }
+    return true;
 }
 
-void App::HandleUpdateResult(const update::CheckResult& result) {
+void App::HandleUpdateResult(const update::CheckResult& result, HWND owner) {
+    const HWND messageOwner = (owner && IsWindow(owner)) ? owner : hwnd_;
     const std::wstring current = std::wstring(L"v") + deskhider::kVersion;
     if (!result.ok) {
         logger::Warn(L"Update check failed: %ls", result.error.c_str());
         const std::wstring text = L"检查更新失败：\n" + result.error + L"\n\n当前版本：" + current;
-        MessageBoxW(hwnd_, text.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
+        MessageBoxW(messageOwner, text.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
         return;
     }
     logger::Info(L"Update check completed: current=%ls latest=%ls update=%d", current.c_str(),
                  result.latestVersion.c_str(), result.hasUpdate ? 1 : 0);
     if (!result.hasUpdate) {
         const std::wstring text = L"当前已是最新版本：" + current;
-        MessageBoxW(hwnd_, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_OK);
+        MessageBoxW(messageOwner, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_OK);
         return;
     }
     std::wstring latest = result.latestVersion;
     if (latest.empty() || (latest[0] != L'v' && latest[0] != L'V')) latest = L"v" + latest;
     const std::wstring text =
         L"发现新版本：" + latest + L"\n当前版本：" + current + L"\n\n是否打开 GitHub Release 页面下载？";
-    if (MessageBoxW(hwnd_, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_YESNO) != IDYES) return;
+    if (MessageBoxW(messageOwner, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_YESNO) != IDYES) return;
     const HINSTANCE r = ShellExecuteW(nullptr, L"open", result.releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(r) <= 32) {
         logger::Warn(L"Failed to open release page: %ls", result.releaseUrl.c_str());
         const std::wstring fallback = L"无法打开浏览器，请手动访问：\n" + result.releaseUrl;
-        MessageBoxW(hwnd_, fallback.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
+        MessageBoxW(messageOwner, fallback.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
     } else {
         logger::Info(L"Opened release page: %ls", result.releaseUrl.c_str());
     }

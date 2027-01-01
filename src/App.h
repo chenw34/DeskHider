@@ -40,8 +40,8 @@ private:
     void ShowTrayMenu();
     void HandleMenuCommand(UINT cmd);
     void NotifyBalloon(const wchar_t* title, const wchar_t* text);
-    void CheckForUpdates();
-    void HandleUpdateResult(const update::CheckResult& result);
+    bool CheckForUpdates(HWND dialog = nullptr);
+    void HandleUpdateResult(const update::CheckResult& result, HWND owner);
 
     // 事件
     void OnTick();
@@ -78,6 +78,7 @@ private:
     bool cleaned_ = false;
     bool settingsOpen_ = false;
     bool updateChecking_ = false;
+    HWND updateDialog_ = nullptr;  // 由设置窗口发起检查时用于回传完成状态并作为弹窗 owner
     bool guardFailed_ = false;
     bool sessionSuspended_ = false;      // 锁屏 / 会话断开期间为 true
     bool pausedBeforeSession_ = false;   // 进入锁屏前的暂停状态，解锁后恢复

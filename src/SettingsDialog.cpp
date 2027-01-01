@@ -31,6 +31,7 @@ enum : int {
     IDC_HINT_TRIGGER,
     IDC_HINT_HK,
     IDC_BTN_DEFAULTS = 2030,
+    IDC_BTN_CHECK_UPDATES,
     IDC_CMB_ORDER1 = 2040,
     IDC_CMB_ORDER2,
     IDC_CMB_ORDER3,
@@ -48,6 +49,7 @@ struct Ctx {
     HINSTANCE hInst = nullptr;
     const AppConfig* in = nullptr;
     AppConfig* out = nullptr;
+    const SettingsDialogCallbacks* callbacks = nullptr;
     bool ok = false;
     HWND hwnd = nullptr;
     HFONT font = nullptr;
@@ -183,6 +185,7 @@ void BuildControls(Ctx& c) {
 
     // ---- 按钮 ----
     Add(c, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_DEFAULTS, 16, 624, 96, 30);
+    Add(c, L"BUTTON", L"检查更新", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_CHECK_UPDATES, 124, 624, 96, 30);
     Add(c, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 352, 624, 80, 30);
     Add(c, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 444, 624, 80, 30);
 }
@@ -404,6 +407,14 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     UpdateEnabled(*ctx);
                     return 0;
                 }
+                if (id == IDC_BTN_CHECK_UPDATES && code == BN_CLICKED) {
+                    if (ctx->callbacks && ctx->callbacks->checkForUpdates &&
+                        ctx->callbacks->checkForUpdates(hwnd)) {
+                        SetDlgItemTextW(hwnd, IDC_BTN_CHECK_UPDATES, L"正在检查更新...");
+                        EnableWindow(GetDlgItem(hwnd, IDC_BTN_CHECK_UPDATES), FALSE);
+                    }
+                    return 0;
+                }
                 if (id == IDC_CHK_ENABLE && code == BN_CLICKED) {
                     UpdateEnabled(*ctx);
                     return 0;
@@ -429,6 +440,10 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 break;
             }
+            case kSettingsMsgUpdateDone:
+                SetDlgItemTextW(hwnd, IDC_BTN_CHECK_UPDATES, L"检查更新");
+                EnableWindow(GetDlgItem(hwnd, IDC_BTN_CHECK_UPDATES), TRUE);
+                return 0;
             case WM_CLOSE:
                 DestroyWindow(hwnd);
                 return 0;
@@ -448,11 +463,17 @@ UINT DpiForMonitor(HMONITOR mon) {
 
 }  // namespace
 
-bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, AppConfig& result) {
+bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, AppConfig& result,
+                        const SettingsDialogCallbacks& callbacks) {
+    // Common Controls 只用于设置窗口，延迟到打开设置时再初始化/加载 comctl32
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES | ICC_HOTKEY_CLASS};
+    InitCommonControlsEx(&icc);
+
     Ctx ctx;
     ctx.hInst = hInst;
     ctx.in = &current;
     ctx.out = &result;
+    ctx.callbacks = &callbacks;
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = DlgProc;
@@ -505,6 +526,10 @@ bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, A
     BuildControls(ctx);
     LoadValues(ctx, current);
     UpdateEnabled(ctx);
+    if (callbacks.isUpdateChecking && callbacks.isUpdateChecking()) {
+        SetDlgItemTextW(hwnd, IDC_BTN_CHECK_UPDATES, L"正在检查更新...");
+        EnableWindow(GetDlgItem(hwnd, IDC_BTN_CHECK_UPDATES), FALSE);
+    }
 
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);

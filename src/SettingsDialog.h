@@ -2,7 +2,16 @@
 
 #include <windows.h>
 
+#include <functional>
+
 #include "Config.h"
+
+inline constexpr UINT kSettingsMsgUpdateDone = WM_APP + 6;
+
+struct SettingsDialogCallbacks {
+    std::function<bool(HWND dialog)> checkForUpdates;
+    std::function<bool()> isUpdateChecking;
+};
 
 namespace settings_layout {
 
@@ -35,4 +44,5 @@ inline void CenterInWorkArea(const RECT& work, int w, int h, int& x, int& y) {
 }  // namespace settings_layout
 
 // 打开模态设置窗口；点击“确定”且校验通过时返回 true，并把结果写入 result。
-bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, AppConfig& result);
+bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, AppConfig& result,
+                        const SettingsDialogCallbacks& callbacks = {});
