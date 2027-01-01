@@ -127,14 +127,29 @@ cmake --build build --config Release --parallel
 build\Release\core_tests.exe
 ```
 
+## 版本发布（CI / Release）
+
+- 版本号在 `CMakeLists.txt` 的 `project(DeskHider VERSION x.y.z ...)` 中维护，`resource.rc.in` 会把它写入 exe 的版本资源（文件属性 → 详细信息可见）。
+- `.github/workflows/ci.yml`：推送 `master` 和提交 PR 时在 `windows-latest` 上执行 `build.ps1`（CMake Release 编译 + `core_tests` 单测）。
+- `.github/workflows/release.yml`：推送 `v*` 标签（如 `v0.1.0`）时自动构建、跑单测、打包 `DeskHider-v0.1.0-win64.zip`（含 `DeskHider.exe`、`README.md`、`LICENSE`、`docs/settings-preview.png`）并创建 GitHub Release。
+- 发版步骤：修改 `CMakeLists.txt` 的版本号并提交 → 创建并推送标签：
+  ```powershell
+  git tag -a v0.1.0 -m "v0.1.0"
+  git push origin master --tags
+  ```
+  随后在仓库 Actions 页面查看 Release 工作流运行结果，Release 页面会生成对应版本和 zip 附件。
+
 ## 项目结构
 
 ```
 DeskHider/
-├─ CMakeLists.txt          # 构建定义（主程序 + 单元测试）
+├─ .github/workflows/
+│  ├─ ci.yml               # 推送 / PR：构建 + 单元测试
+│  └─ release.yml          # 推送 v* 标签：构建、打包并创建 GitHub Release
+├─ CMakeLists.txt          # 构建定义（主程序 + 单元测试，含版本号）
 ├─ build.ps1               # 一键构建脚本
 ├─ DeskHider.manifest      # 应用清单：Common Controls v6 视觉样式、Per-Monitor V2 DPI、asInvoker
-├─ resource.rc.in          # 资源模板（图标 + 清单）
+├─ resource.rc.in          # 资源模板（图标 + 清单 + 版本信息）
 ├─ assets/icon.ico         # 程序图标（tools/gen_icon.py 生成）
 ├─ docs/settings-preview.png # 设置窗口预览图
 ├─ tools/gen_icon.py       # 图标生成脚本（纯标准库）
