@@ -46,7 +46,7 @@ private:
     void OnHotkey(int id);
     void OnMouseTrigger(bool woke);
     void ApplyTriggerAction();
-    void RefreshFullscreenState();  // 重新枚举全屏 / 最大化应用窗口并更新缓存
+    void RefreshProtectionState();  // 重新枚举全屏 / 最大化与分屏铺满状态并更新缓存
     void PrepareAction();           // 用户主动操作前：刷新全屏状态并推进输入
     void ProcessPendingInput(uint64_t now);
     void AfterStateChange();
@@ -74,7 +74,8 @@ private:
     bool cleaned_ = false;
     bool settingsOpen_ = false;
     bool guardFailed_ = false;
-    bool fullscreenActive_ = false;  // 全屏 / 最大化应用检测缓存：巡检与用户操作前刷新，输入唤醒路径复用
+    bool fullscreenActive_ = false;      // 全屏 / 最大化应用检测缓存：巡检与用户操作前刷新，输入唤醒路径复用
+    bool screenCoveredActive_ = false;   // 分屏 / 多窗口铺满显示器工作区检测缓存
     std::wstring lastTip_;
     std::vector<std::wstring> failedHotkeys_;
     bool emergencyHotkeyOk_ = true;

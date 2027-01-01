@@ -32,6 +32,7 @@ struct CoreConfig {
     bool hideIconsOnIdle = true;
     bool hideTaskbarOnIdle = true;
     bool skipFullscreen = true;    // 存在全屏 / 最大化应用时暂停（INI 键 SkipFullscreen，退出后重新计时）
+    bool skipWhenScreenCovered = true;  // 多个普通窗口并排铺满某块显示器工作区时暂停（INI 键 SkipWhenScreenCovered）
     bool hideCursor = true;        // 图标 / 任务栏处于隐藏状态（自动或手动）时同时隐藏鼠标光标
     // 快捷切换循环模式的执行顺序（四个步骤的排列，必须各出现一次）
     // 默认：先逐个隐藏（图标 → 全部隐藏），再逐个恢复（仅任务栏隐藏 → 全部显示），
@@ -53,9 +54,10 @@ public:
 
     // 每次 tick / 输入事件调用。lastInputAt 为最近一次真实输入的 tick 值；
     // fullscreenActive: 是否存在全屏或最大化的可见应用窗口（不限于前台）。
-    // 期间：空闲计时暂停（不累计、不隐藏），且所有手动切换（Toggle*/CycleHide）暂时不生效；
+    // screenCovered: 多个普通窗口是否并排铺满某块显示器工作区。
+    // 保护生效期间：空闲计时暂停（不累计、不隐藏），且所有手动切换（Toggle*/CycleHide）暂时不生效；
     // 应急恢复 RestoreAll 仍可用。
-    void Advance(uint64_t now, uint64_t lastInputAt, bool fullscreenActive);
+    void Advance(uint64_t now, uint64_t lastInputAt, bool fullscreenActive, bool screenCovered = false);
 
     void ToggleIcons();
     void ToggleTaskbar();
@@ -81,7 +83,7 @@ public:
     bool TaskbarHidden() const { return taskbar_ != Comp::Visible; }
     bool AnyHidden() const { return IconsHidden() || TaskbarHidden(); }
     bool Paused() const { return paused_; }
-    bool MaximizedAppActive() const { return blockedByMaximizedApp_; }
+    bool BlockedByApp() const { return blockedByApp_; }
     // 隐藏桌面（图标或任务栏处于隐藏状态）期间是否应隐藏鼠标光标：
     // 进入隐藏状态时置位；任意新的真实输入到来、或恢复全部显示时复位；
     // 桌面保持隐藏时，无操作再次达到空闲时长会重新置位。
@@ -104,6 +106,6 @@ private:
     bool hasAutoRestore_ = false;
     bool idleArmed_ = true;
     bool paused_ = false;
-    bool blockedByMaximizedApp_ = false;  // 存在全屏 / 最大化应用运行中（暂停所有隐藏操作与空闲计时）
+    bool blockedByApp_ = false;  // 全屏 / 最大化 / 分屏铺满保护生效（暂停所有隐藏操作与空闲计时）
     bool cursorHidden_ = false;
 };

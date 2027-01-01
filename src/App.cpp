@@ -94,7 +94,7 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
     hooks::Install(hwnd_);
     hooks::SetMouseTrigger(cfg_.mouseTrigger);
     guardFailed_ = !shell::InstallTaskbarGuard();
-    RefreshFullscreenState();
+    RefreshProtectionState();
     ProcessPendingInput(now);
 
     RegisterHotkeys();
@@ -248,7 +248,7 @@ LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
 void App::OnTick() {
     const uint64_t now = GetTickCount64();
-    RefreshFullscreenState();
+    RefreshProtectionState();
     ProcessPendingInput(now);
     // 托盘图标可能因 Explorer 尚未就绪而添加失败，这里补建
     if (!noTray_ && !trayAdded_) {
@@ -258,19 +258,21 @@ void App::OnTick() {
     AfterStateChange();
 }
 
-void App::RefreshFullscreenState() {
-    fullscreenActive_ = shell::IsFullscreenOrMaximizedAppActive(hwnd_);
+void App::RefreshProtectionState() {
+    const shell::ShellCoverage coverage = shell::QueryShellCoverage(hwnd_);
+    fullscreenActive_ = coverage.fullscreenOrMaximized;
+    screenCoveredActive_ = coverage.screenCovered;
 }
 
 void App::PrepareAction() {
-    RefreshFullscreenState();
+    RefreshProtectionState();
     ProcessPendingInput(GetTickCount64());
 }
 
 void App::ProcessPendingInput(uint64_t now) {
     uint64_t last = hooks::Installed() ? hooks::LastInputTick() : hooks::SystemLastInputTick();
     if (last == 0) last = now;
-    core_.Advance(now, last, fullscreenActive_);
+    core_.Advance(now, last, fullscreenActive_, screenCoveredActive_);
 }
 
 void App::AfterStateChange() {
@@ -293,7 +295,7 @@ void App::ScheduleNextTick() {
 
 void App::OnHotkey(int id) {
     const uint64_t now = GetTickCount64();
-    RefreshFullscreenState();
+    RefreshProtectionState();
     ProcessPendingInput(now);
 
     if (id == HK_EMERGENCY) {
@@ -332,7 +334,7 @@ void App::OnHotkey(int id) {
 }
 
 void App::OnMouseTrigger(bool woke) {
-    RefreshFullscreenState();
+    RefreshProtectionState();
     ProcessPendingInput(GetTickCount64());
     // woke=true 表示这一下只是把桌面从“自动隐藏”中唤醒，不再切换目标
     if (!woke) ApplyTriggerAction();
@@ -394,7 +396,7 @@ void App::SyncHooksState() {
     shell::SetCursorHidden(cfg_.core.hideCursor && core_.CursorHidden());
     hooks::SetCursorHidden(shell::IsCursorHidden());
     // 暂停或全屏 / 最大化应用暂停期间鼠标触发键放行给当前应用，不做拦截
-    hooks::SetMouseTriggerActive(cfg_.mouseTrigger != MouseTrigger::None && !core_.MaximizedAppActive() &&
+    hooks::SetMouseTriggerActive(cfg_.mouseTrigger != MouseTrigger::None && !core_.BlockedByApp() &&
                                  !core_.Paused());
 }
 

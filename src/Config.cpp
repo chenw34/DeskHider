@@ -275,6 +275,7 @@ void LoadConfig(AppConfig& cfg) {
     cfg.core.hideIconsOnIdle = ReadInt(path, L"General", L"HideIconsOnIdle", 1) != 0;
     cfg.core.hideTaskbarOnIdle = ReadInt(path, L"General", L"HideTaskbarOnIdle", 1) != 0;
     cfg.core.skipFullscreen = ReadInt(path, L"General", L"SkipFullscreen", 1) != 0;
+    cfg.core.skipWhenScreenCovered = ReadInt(path, L"General", L"SkipWhenScreenCovered", 1) != 0;
     // HideCursor 为新键名；旧配置只有 HideCursorOnIdle 时继续沿用
     const std::wstring hideCursor = Trim(ReadString(path, L"General", L"HideCursor", L""));
     if (!hideCursor.empty()) {
@@ -368,6 +369,7 @@ bool SaveConfig(const AppConfig& cfg) {
     putInt(L"General", L"HideIconsOnIdle", cfg.core.hideIconsOnIdle ? 1 : 0);
     putInt(L"General", L"HideTaskbarOnIdle", cfg.core.hideTaskbarOnIdle ? 1 : 0);
     putInt(L"General", L"SkipFullscreen", cfg.core.skipFullscreen ? 1 : 0);
+    putInt(L"General", L"SkipWhenScreenCovered", cfg.core.skipWhenScreenCovered ? 1 : 0);
     putInt(L"General", L"HideCursor", cfg.core.hideCursor ? 1 : 0);
     // 迁移到新键名后删除旧键，避免两处取值不一致
     WritePrivateProfileStringW(L"General", L"HideCursorOnIdle", nullptr, path.c_str());

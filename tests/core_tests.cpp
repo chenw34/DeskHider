@@ -3,6 +3,7 @@
 
 #include "../src/Config.h"
 #include "../src/Core.h"
+#include "../src/Coverage.h"
 
 static int g_fail = 0;
 
@@ -109,6 +110,55 @@ static void TestManualAndAutoCoexist() {
     CHECK(c.Taskbar() == Comp::Visible);
 }
 
+static void TestScreenCoverage() {
+    const RECT target{0, 0, 1920, 1040};
+    // 左右两个分屏窗口完整覆盖工作区
+    CHECK(coverage::RectsCover(target, {RECT{0, 0, 960, 1040}, RECT{960, 0, 1920, 1040}}, 0));
+    // 四宫格 + 重叠窗口
+    CHECK(coverage::RectsCover(target,
+                               {RECT{0, 0, 960, 520}, RECT{960, 0, 1920, 520}, RECT{0, 520, 960, 1040},
+                                RECT{800, 400, 1920, 1040}},
+                               0));
+    // 中间有 1 像素空隙不算覆盖
+    CHECK(!coverage::RectsCover(target, {RECT{0, 0, 960, 1040}, RECT{961, 0, 1920, 1040}}, 0));
+    // 只覆盖一半 / 只有部分区域不算覆盖
+    CHECK(!coverage::RectsCover(target, {RECT{0, 0, 960, 1040}}, 0));
+    // 边缘 2 像素误差在容差内视为覆盖；缩小容差后不再算
+    CHECK(coverage::RectsCover(target, {RECT{0, 0, 960, 1040}, RECT{960, 0, 1918, 1040}}, 2));
+    CHECK(!coverage::RectsCover(target, {RECT{0, 0, 960, 1040}, RECT{960, 0, 1918, 1040}}, 0));
+    // 空输入
+    CHECK(!coverage::RectsCover(target, {}, 2));
+
+    // 分屏铺满：暂停空闲计时与手动切换，退出后重新计时
+    Core c(0, MakeCfg());
+    c.Advance(60000, 0, false, true);
+    CHECK(c.BlockedByApp());
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    c.ToggleIcons();
+    CHECK(c.Icons() == Comp::Visible);
+    c.Advance(119999, 0, false, false);
+    CHECK(c.Icons() == Comp::Visible);
+    c.Advance(120000, 0, false, false);
+    CHECK(c.Icons() == Comp::HiddenAuto && c.Taskbar() == Comp::HiddenAuto);
+
+    // 关闭分屏铺满保护后按正常空闲触发
+    CoreConfig noCover = MakeCfg();
+    noCover.skipWhenScreenCovered = false;
+    Core c2(0, noCover);
+    c2.Advance(60000, 0, false, true);
+    CHECK(!c2.BlockedByApp());
+    CHECK(c2.Icons() == Comp::HiddenAuto);
+
+    // 关闭全屏保护不影响分屏保护，反之亦然
+    CoreConfig noFull = MakeCfg();
+    noFull.skipFullscreen = false;
+    Core c3(0, noFull);
+    c3.Advance(1000, 0, true, false);
+    CHECK(!c3.BlockedByApp());
+    c3.Advance(2000, 0, false, true);
+    CHECK(c3.BlockedByApp());
+}
+
 static void TestFullscreenSkipsAutoHide() {
     // 全屏应用运行时：暂停空闲计时，退出全屏后重新计时 60 秒
     Core c(0, MakeCfg());
@@ -132,7 +182,7 @@ static void TestFullscreenSkipsAutoHide() {
 static void TestFullscreenBlocksHideActions() {
     Core c(0, MakeCfg());
     c.Advance(100, 100, true);  // 有最大化 / 全屏应用
-    CHECK(c.MaximizedAppActive());
+    CHECK(c.BlockedByApp());
     c.ToggleIcons();
     CHECK(c.Icons() == Comp::Visible);
     c.ToggleTaskbar();
@@ -144,7 +194,7 @@ static void TestFullscreenBlocksHideActions() {
 
     // 退出全屏后恢复正常
     c.Advance(200, 100, false);
-    CHECK(!c.MaximizedAppActive());
+    CHECK(!c.BlockedByApp());
     c.ToggleIcons();
     CHECK(c.Icons() == Comp::HiddenManual && c.Taskbar() == Comp::Visible);
 
@@ -499,6 +549,7 @@ static void TestDefaultConfig() {
     AppConfig cfg = DefaultConfig();
     CHECK(cfg.core.enabled && cfg.core.idleMs == 60000);
     CHECK(cfg.core.hideIconsOnIdle && cfg.core.hideTaskbarOnIdle && cfg.core.skipFullscreen);
+    CHECK(cfg.core.skipWhenScreenCovered);
     CHECK(cfg.core.hideCursor);
     CHECK(cfg.taskbarMode == TaskbarMode::Full);
     CHECK(cfg.toggleTarget == ToggleTarget::Both);
@@ -538,6 +589,7 @@ static void TestConfigIo() {
     cfg.core.idleMs = 15000;
     cfg.core.hideTaskbarOnIdle = false;
     cfg.core.skipFullscreen = false;
+    cfg.core.skipWhenScreenCovered = false;
     cfg.core.hideCursor = false;
     cfg.taskbarMode = TaskbarMode::AutoHide;
     cfg.toggleTarget = ToggleTarget::Cycle;
@@ -550,6 +602,7 @@ static void TestConfigIo() {
     LoadConfig(loaded);
     CHECK(!loaded.core.enabled && loaded.core.idleMs == 15000);
     CHECK(!loaded.core.hideTaskbarOnIdle && !loaded.core.skipFullscreen && !loaded.core.hideCursor);
+    CHECK(!loaded.core.skipWhenScreenCovered);
     CHECK(loaded.taskbarMode == TaskbarMode::AutoHide);
     CHECK(loaded.toggleTarget == ToggleTarget::Cycle);
     CHECK(loaded.mouseTrigger == MouseTrigger::Back);
@@ -612,6 +665,7 @@ int main() {
     TestToggleTaskbar();
     TestToggleAll();
     TestManualAndAutoCoexist();
+    TestScreenCoverage();
     TestFullscreenSkipsAutoHide();
     TestFullscreenBlocksHideActions();
     TestPauseRestoresAutoAndFreezes();

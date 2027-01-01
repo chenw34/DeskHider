@@ -45,8 +45,12 @@ bool InstallTaskbarGuard();
 void UninstallTaskbarGuard();
 void SetGuardActive(bool active);
 
-// 是否存在最大化或全屏铺满所在显示器的可见应用窗口（包括后台窗口，不只前台）
-bool IsFullscreenOrMaximizedAppActive(HWND selfWindow);
+// 应用窗口占用状态：全屏 / 最大化（单窗口）与分屏铺满（多窗口并集）
+struct ShellCoverage {
+    bool fullscreenOrMaximized = false;
+    bool screenCovered = false;
+};
+ShellCoverage QueryShellCoverage(HWND selfWindow);
 bool IsTaskbarClass(const wchar_t* cls);
 
 bool AutoStartEnabled();

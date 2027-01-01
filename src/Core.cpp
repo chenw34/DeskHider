@@ -57,9 +57,9 @@ void Core::SetPaused(uint64_t now, bool paused) {
     }
 }
 
-void Core::Advance(uint64_t now, uint64_t lastInputAt, bool maximizedAppActive) {
-    // 关闭“全屏暂停”开关后，全屏 / 最大化应用不再限制任何隐藏操作
-    blockedByMaximizedApp_ = maximizedAppActive && cfg_.skipFullscreen;
+void Core::Advance(uint64_t now, uint64_t lastInputAt, bool fullscreenActive, bool screenCovered) {
+    // 全屏 / 最大化与分屏铺满分别受各自开关控制
+    blockedByApp_ = (fullscreenActive && cfg_.skipFullscreen) || (screenCovered && cfg_.skipWhenScreenCovered);
 
     if (lastInputAt > lastInputMs_) {
         lastInputMs_ = lastInputAt;
@@ -78,9 +78,9 @@ void Core::Advance(uint64_t now, uint64_t lastInputAt, bool maximizedAppActive) 
 
     if (paused_) return;
 
-    // 存在全屏 / 最大化应用（游戏、全屏视频、浏览器最大化等）：暂停空闲计时——不自动隐藏、也不累计空闲时间；
+    // 应用保护生效（全屏 / 最大化 / 分屏铺满）：暂停空闲计时——不自动隐藏、也不累计空闲时间；
     // 退出后从当前时刻重新开始计时（相当于“暂停”而非“跳过这一次”）。
-    if (blockedByMaximizedApp_) {
+    if (blockedByApp_) {
         if (now > lastInputMs_) lastInputMs_ = now;
         idleArmed_ = true;
         return;
@@ -122,21 +122,21 @@ void Core::ApplyTarget(ToggleTarget target) {
 }
 
 void Core::ToggleIcons() {
-    if (blockedByMaximizedApp_) return;  // 全屏 / 最大化应用运行中：暂停隐藏/切换操作
+    if (blockedByApp_) return;  // 全屏 / 最大化应用运行中：暂停隐藏/切换操作
     const bool wasHidden = AnyHidden();
     icons_ = (icons_ == Comp::Visible) ? Comp::HiddenManual : Comp::Visible;
     UpdateCursorAfterToggle(wasHidden);
 }
 
 void Core::ToggleTaskbar() {
-    if (blockedByMaximizedApp_) return;
+    if (blockedByApp_) return;
     const bool wasHidden = AnyHidden();
     taskbar_ = (taskbar_ == Comp::Visible) ? Comp::HiddenManual : Comp::Visible;
     UpdateCursorAfterToggle(wasHidden);
 }
 
 void Core::ToggleAll() {
-    if (blockedByMaximizedApp_) return;
+    if (blockedByApp_) return;
     if (AnyHidden()) {
         RestoreAll();
     } else {
@@ -153,7 +153,7 @@ void Core::RestoreAll() {
 }
 
 void Core::CycleHide() {
-    if (blockedByMaximizedApp_) return;
+    if (blockedByApp_) return;
     const bool iconsHidden = IconsHidden();
     const bool taskbarHidden = TaskbarHidden();
     // 当前状态对应的步骤

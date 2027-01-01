@@ -8,6 +8,8 @@
 #include <cstring>
 #include <iterator>
 
+#include "Coverage.h"
+
 namespace {
 
 std::atomic<bool> g_guardActive{false};
@@ -343,30 +345,48 @@ bool shell::IsTaskbarClass(const wchar_t* cls) {
 
 namespace {
 
-// 单个窗口是否处于最大化或全屏铺满所在显示器
-bool IsWindowMaximizedOrFullscreen(HWND hwnd) {
-    if (IsZoomed(hwnd)) return true;
-    RECT r{};
+constexpr LONG kCoverageTolerance = 2;  // 像素容差，吸收不同 DPI / 取整误差
+
+bool GetWindowFrameBounds(HWND hwnd, RECT& r) {
+    r = RECT{};
     if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) {
         if (!GetWindowRect(hwnd, &r)) return false;
     }
-    if (r.right <= r.left || r.bottom <= r.top) return false;
+    return r.right > r.left && r.bottom > r.top;
+}
+
+// 单个窗口的可见边界是否铺满所在显示器（或处于最大化）
+bool IsWindowMaximizedOrFullscreen(HWND hwnd, const RECT& frame) {
+    if (IsZoomed(hwnd)) return true;
     const HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof(mi)};
     if (!GetMonitorInfoW(mon, &mi)) return false;
-    constexpr LONG kTolerance = 2;  // 像素容差，吸收不同 DPI / 取整误差
     const RECT& m = mi.rcMonitor;
-    return r.left <= m.left + kTolerance && r.top <= m.top + kTolerance &&
-           r.right >= m.right - kTolerance && r.bottom >= m.bottom - kTolerance;
+    return frame.left <= m.left + kCoverageTolerance && frame.top <= m.top + kCoverageTolerance &&
+           frame.right >= m.right - kCoverageTolerance && frame.bottom >= m.bottom - kCoverageTolerance;
 }
 
-struct AppWindowSearch {
-    HWND self = nullptr;
-    bool found = false;
+struct MonitorArea {
+    RECT work{};
+    std::vector<RECT> windows;
 };
 
+struct ShellCoverageSearch {
+    HWND self = nullptr;
+    bool fullscreenOrMaximized = false;
+    std::vector<MonitorArea> monitors;
+};
+
+BOOL CALLBACK EnumMonitorProc(HMONITOR mon, HDC, RECT*, LPARAM lp) {
+    auto* s = reinterpret_cast<ShellCoverageSearch*>(lp);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) return TRUE;
+    s->monitors.push_back(MonitorArea{mi.rcWork, {}});
+    return TRUE;
+}
+
 BOOL CALLBACK EnumAppWindowProc(HWND hwnd, LPARAM lp) {
-    auto* s = reinterpret_cast<AppWindowSearch*>(lp);
+    auto* s = reinterpret_cast<ShellCoverageSearch*>(lp);
     if (hwnd == s->self || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
 
     wchar_t cls[64] = {};
@@ -381,20 +401,38 @@ BOOL CALLBACK EnumAppWindowProc(HWND hwnd, LPARAM lp) {
     // 透明点击覆盖层一类的工具窗口不算应用
     if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return TRUE;
 
-    if (IsWindowMaximizedOrFullscreen(hwnd)) {
-        s->found = true;
-        return FALSE;
+    RECT frame{};
+    if (!GetWindowFrameBounds(hwnd, frame)) return TRUE;
+    if (IsWindowMaximizedOrFullscreen(hwnd, frame)) {
+        s->fullscreenOrMaximized = true;
+        return TRUE;  // 全屏 / 最大化窗口不参与分屏并集，避免关闭对应开关后仍被另一项拦下
+    }
+    // 普通窗口按各显示器工作区裁剪后收集，后续计算矩形并集覆盖
+    for (MonitorArea& m : s->monitors) {
+        const RECT c = coverage::ClampRect(frame, m.work);
+        if (c.right > c.left && c.bottom > c.top) m.windows.push_back(c);
     }
     return TRUE;
 }
 
 }  // namespace
 
-bool shell::IsFullscreenOrMaximizedAppActive(HWND selfWindow) {
-    AppWindowSearch s;
+shell::ShellCoverage shell::QueryShellCoverage(HWND selfWindow) {
+    ShellCoverageSearch s;
     s.self = selfWindow;
+    EnumDisplayMonitors(nullptr, nullptr, EnumMonitorProc, reinterpret_cast<LPARAM>(&s));
     EnumWindows(EnumAppWindowProc, reinterpret_cast<LPARAM>(&s));
-    return s.found;
+    ShellCoverage result;
+    result.fullscreenOrMaximized = s.fullscreenOrMaximized;
+    if (!result.fullscreenOrMaximized) {
+        for (const MonitorArea& m : s.monitors) {
+            if (coverage::RectsCover(m.work, m.windows, kCoverageTolerance)) {
+                result.screenCovered = true;
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 bool shell::AutoStartEnabled() {
