@@ -12,6 +12,7 @@ std::atomic<bool> g_cursorHidden{false};
 std::atomic<bool> g_wakePosted{false};
 std::atomic<int> g_mouseTrigger{static_cast<int>(MouseTrigger::None)};
 std::atomic<bool> g_mouseTriggerActive{false};
+std::atomic<int> g_idleInputMode{static_cast<int>(IdleInputMode::Any)};
 
 HHOOK g_mouseHook = nullptr;
 HHOOK g_keyboardHook = nullptr;
@@ -83,8 +84,11 @@ LRESULT CALLBACK MouseProc(int nCode, WPARAM wp, LPARAM lp) {
             if (wp == WM_MOUSEMOVE && g_triggerMouseDown && g_cursorHidden.load(std::memory_order_relaxed)) {
                 return CallNextHookEx(nullptr, nCode, wp, lp);
             }
-            g_lastInput.store(Now(), std::memory_order_relaxed);
-            WakeOnInput();
+            const auto mode = static_cast<IdleInputMode>(g_idleInputMode.load(std::memory_order_relaxed));
+            if (hooks::IsMouseActivityMessage(static_cast<UINT>(wp), mode)) {
+                g_lastInput.store(Now(), std::memory_order_relaxed);
+                WakeOnInput();
+            }
         }
     }
     return CallNextHookEx(nullptr, nCode, wp, lp);
@@ -96,15 +100,18 @@ LRESULT CALLBACK KeyboardProc(int nCode, WPARAM wp, LPARAM lp) {
         const bool keyDown = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
         const bool keyUp = (wp == WM_KEYUP || wp == WM_SYSKEYUP);
         const DWORD vk = kb->vkCode;
-        if (vk < 256 && keyUp) {
-            g_keyDown[vk] = false;
-        } else if (vk < 256 && keyDown && (kb->flags & LLKHF_INJECTED) == 0) {
-            // 只认真正的按键按下：按键抬起不计入输入。
-            // 按住不放产生的重复 keydown 也不计入，避免快捷键触发隐藏后长按又把光标唤醒。
-            if (!g_keyDown[vk]) {
-                g_keyDown[vk] = true;
-                g_lastInput.store(Now(), std::memory_order_relaxed);
-                WakeOnInput();
+        // 注入的按键事件整体忽略，抬起也不能影响物理按键的按下状态记录
+        if (vk < 256 && (kb->flags & LLKHF_INJECTED) == 0) {
+            if (keyUp) {
+                g_keyDown[vk] = false;
+            } else if (keyDown) {
+                // 只认真正的按键按下：按键抬起不计入输入。
+                // 按住不放产生的重复 keydown 也不计入，避免快捷键触发隐藏后长按又把光标唤醒。
+                if (!g_keyDown[vk]) {
+                    g_keyDown[vk] = true;
+                    g_lastInput.store(Now(), std::memory_order_relaxed);
+                    WakeOnInput();
+                }
             }
         }
     }
@@ -170,6 +177,10 @@ void hooks::SetMouseTrigger(MouseTrigger trigger) {
 
 void hooks::SetMouseTriggerActive(bool active) {
     g_mouseTriggerActive.store(active, std::memory_order_relaxed);
+}
+
+void hooks::SetIdleInputMode(IdleInputMode mode) {
+    g_idleInputMode.store(static_cast<int>(mode), std::memory_order_relaxed);
 }
 
 void hooks::SetAutoHidden(bool autoHidden) {

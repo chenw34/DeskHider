@@ -287,6 +287,9 @@ void LoadConfig(AppConfig& cfg) {
     const std::wstring mode = ToLower(Trim(ReadString(path, L"General", L"TaskbarHideMode", L"full")));
     cfg.taskbarMode = (mode == L"autohide") ? TaskbarMode::AutoHide : TaskbarMode::Full;
 
+    const std::wstring idleInput = ToLower(Trim(ReadString(path, L"General", L"IdleInput", L"any")));
+    cfg.idleInput = (idleInput == L"buttons" || idleInput == L"button") ? IdleInputMode::Buttons : IdleInputMode::Any;
+
     auto keyExists = [&path](const wchar_t* section, const wchar_t* key) {
         wchar_t buf[32] = {};
         GetPrivateProfileStringW(section, key, kMissing, buf, static_cast<DWORD>(std::size(buf)), path.c_str());
@@ -374,6 +377,7 @@ bool SaveConfig(const AppConfig& cfg) {
     // 迁移到新键名后删除旧键，避免两处取值不一致
     WritePrivateProfileStringW(L"General", L"HideCursorOnIdle", nullptr, path.c_str());
     put(L"General", L"TaskbarHideMode", cfg.taskbarMode == TaskbarMode::AutoHide ? L"autohide" : L"full");
+    put(L"General", L"IdleInput", cfg.idleInput == IdleInputMode::Buttons ? L"buttons" : L"any");
     const wchar_t* target = L"both";
     if (cfg.toggleTarget == ToggleTarget::Icons) target = L"icons";
     else if (cfg.toggleTarget == ToggleTarget::Taskbar) target = L"taskbar";

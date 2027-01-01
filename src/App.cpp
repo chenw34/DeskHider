@@ -95,6 +95,7 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
     WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION);
     hooks::Install(hwnd_);
     hooks::SetMouseTrigger(cfg_.mouseTrigger);
+    hooks::SetIdleInputMode(cfg_.idleInput);
     guardFailed_ = !shell::InstallTaskbarGuard();
     RefreshProtectionState();
     ProcessPendingInput(now);
@@ -450,6 +451,7 @@ void App::OpenSettings() {
         const bool saved = SaveConfig(cfg_);
         core_.SetConfig(GetTickCount64(), cfg_.core);
         hooks::SetMouseTrigger(cfg_.mouseTrigger);
+        hooks::SetIdleInputMode(cfg_.idleInput);
         RegisterHotkeys();
         if (!saved && !noTray_) NotifyBalloon(L"DeskHider", L"配置保存失败，本次设置仅在当前运行期间生效。");
     }

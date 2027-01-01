@@ -4,6 +4,7 @@
 #include "../src/Config.h"
 #include "../src/Core.h"
 #include "../src/Coverage.h"
+#include "../src/Hooks.h"
 
 static int g_fail = 0;
 
@@ -545,6 +546,24 @@ static void TestCursorHidden() {
     CHECK(!dis.AnyHidden() && !dis.CursorHidden());
 }
 
+static void TestIdleInputMode() {
+    // any 模式任意真实鼠标消息都算活动
+    CHECK(hooks::IsMouseActivityMessage(WM_MOUSEMOVE, IdleInputMode::Any));
+    CHECK(hooks::IsMouseActivityMessage(WM_LBUTTONDOWN, IdleInputMode::Any));
+    CHECK(hooks::IsMouseActivityMessage(WM_LBUTTONUP, IdleInputMode::Any));
+
+    // buttons 模式只认按下和滚轮，移动与抬起不算
+    CHECK(!hooks::IsMouseActivityMessage(WM_MOUSEMOVE, IdleInputMode::Buttons));
+    CHECK(hooks::IsMouseActivityMessage(WM_LBUTTONDOWN, IdleInputMode::Buttons));
+    CHECK(hooks::IsMouseActivityMessage(WM_RBUTTONDOWN, IdleInputMode::Buttons));
+    CHECK(hooks::IsMouseActivityMessage(WM_MBUTTONDOWN, IdleInputMode::Buttons));
+    CHECK(hooks::IsMouseActivityMessage(WM_XBUTTONDOWN, IdleInputMode::Buttons));
+    CHECK(hooks::IsMouseActivityMessage(WM_MOUSEWHEEL, IdleInputMode::Buttons));
+    CHECK(hooks::IsMouseActivityMessage(WM_MOUSEHWHEEL, IdleInputMode::Buttons));
+    CHECK(!hooks::IsMouseActivityMessage(WM_LBUTTONUP, IdleInputMode::Buttons));
+    CHECK(!hooks::IsMouseActivityMessage(WM_MBUTTONUP, IdleInputMode::Buttons));
+}
+
 static void TestDefaultConfig() {
     AppConfig cfg = DefaultConfig();
     CHECK(cfg.core.enabled && cfg.core.idleMs == 60000);
@@ -552,6 +571,7 @@ static void TestDefaultConfig() {
     CHECK(cfg.core.skipWhenScreenCovered);
     CHECK(cfg.core.hideCursor);
     CHECK(cfg.taskbarMode == TaskbarMode::Full);
+    CHECK(cfg.idleInput == IdleInputMode::Any);
     CHECK(cfg.toggleTarget == ToggleTarget::Both);
     CHECK(cfg.mouseTrigger == MouseTrigger::None);
     CHECK(FormatHotkey(cfg.hkTrigger) == L"Ctrl+Alt+X");
@@ -592,6 +612,7 @@ static void TestConfigIo() {
     cfg.core.skipWhenScreenCovered = false;
     cfg.core.hideCursor = false;
     cfg.taskbarMode = TaskbarMode::AutoHide;
+    cfg.idleInput = IdleInputMode::Buttons;
     cfg.toggleTarget = ToggleTarget::Cycle;
     cfg.mouseTrigger = MouseTrigger::Back;
     const std::array<CycleStep, 4> order{CycleStep::Taskbar, CycleStep::Show, CycleStep::Icons, CycleStep::Both};
@@ -604,6 +625,7 @@ static void TestConfigIo() {
     CHECK(!loaded.core.hideTaskbarOnIdle && !loaded.core.skipFullscreen && !loaded.core.hideCursor);
     CHECK(!loaded.core.skipWhenScreenCovered);
     CHECK(loaded.taskbarMode == TaskbarMode::AutoHide);
+    CHECK(loaded.idleInput == IdleInputMode::Buttons);
     CHECK(loaded.toggleTarget == ToggleTarget::Cycle);
     CHECK(loaded.mouseTrigger == MouseTrigger::Back);
     CHECK(loaded.core.cycleOrder == order);
@@ -641,9 +663,11 @@ static void TestConfigIo() {
 
     // 5) 非法值：Trigger 非法回退默认，TriggerMouse 非法回退不使用，Win 组合键不再接受
     WriteIniRaw(path, L"General", L"TriggerMouse", L"side9");
+    WriteIniRaw(path, L"General", L"IdleInput", L"sideways");
     WriteIniRaw(path, L"Hotkeys", L"Trigger", L"Ctrl+Alt+Nope");
     LoadConfig(loaded);
     CHECK(loaded.mouseTrigger == MouseTrigger::None);
+    CHECK(loaded.idleInput == IdleInputMode::Any);
     CHECK(FormatHotkey(loaded.hkTrigger) == L"Ctrl+Alt+X");
     WriteIniRaw(path, L"Hotkeys", L"Trigger", L"Ctrl+Alt+Win+X");
     LoadConfig(loaded);
@@ -678,6 +702,7 @@ int main() {
     TestCycleHide();
     TestCycleHideCustomOrder();
     TestCursorHidden();
+    TestIdleInputMode();
     TestDefaultConfig();
     TestConfigIo();
 

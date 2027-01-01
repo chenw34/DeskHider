@@ -31,9 +31,16 @@ enum class MouseTrigger : int {
     Forward = 3,  // X2（前进侧键）
 };
 
+// 空闲计时认哪些真实输入
+enum class IdleInputMode : int {
+    Any = 0,      // 任意真实鼠标移动 / 按键 / 滚轮与键盘按下
+    Buttons = 1,  // 仅鼠标按键、滚轮与键盘按下，忽略鼠标移动
+};
+
 struct AppConfig {
     CoreConfig core;
     TaskbarMode taskbarMode = TaskbarMode::Full;
+    IdleInputMode idleInput = IdleInputMode::Any;
     HotkeySpec hkTrigger;  // 快捷切换键盘触发快捷键（默认 Ctrl+Alt+X，留空则不启用）
     MouseTrigger mouseTrigger = MouseTrigger::None;
     ToggleTarget toggleTarget = ToggleTarget::Both;
