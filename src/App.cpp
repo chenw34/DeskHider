@@ -63,7 +63,12 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
 
     const uint64_t now = GetTickCount64();
     core_ = Core(now, cfg_.core);
+    // 上次被强杀 / 崩溃留下的外壳状态先按状态日志恢复，再读取系统原本的自动隐藏状态
+    shell::RecoverFromJournal();
     origAbsState_ = shell::QueryTaskbarAutoState();
+    // 兜底：旧版本被强杀留下的隐藏任务栏 / 空白光标（当时还没有状态日志）
+    shell::ShowTaskbars();
+    shell::ForceRestoreCursor();
     taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
 
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES | ICC_HOTKEY_CLASS};
@@ -293,6 +298,12 @@ void App::OnHotkey(int id) {
 
     if (id == HK_EMERGENCY) {
         core_.RestoreAll();
+        // 应急恢复直接恢复系统现场，不依赖 appliedTaskbar_ 推断
+        shell::SyncIcons(false);
+        shell::ShowTaskbars();
+        shell::SetTaskbarAutoHidden(false, origAbsState_);
+        shell::ForceRestoreCursor();
+        appliedTaskbar_ = kTbVisible;
         AfterStateChange();
         return;
     }
@@ -613,6 +624,7 @@ void App::Cleanup() {
     appliedTaskbar_ = kTbVisible;
     shell::SetCursorHidden(false);
     shell::ForceRestoreCursor();
+    shell::ClearShellJournal();
     shell::UninstallTaskbarGuard();
 
     RemoveTrayIcon();

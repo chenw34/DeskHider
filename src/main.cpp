@@ -12,8 +12,9 @@
 
 namespace {
 
-// 未处理异常时兜底还原系统光标（避免隐藏光标期间崩溃留下不可见的光标）
-LONG WINAPI CrashRestoreCursor(EXCEPTION_POINTERS*) {
+// 未处理异常时按状态日志兜底恢复系统外壳状态（任务栏 / 自动隐藏 / 光标）
+LONG WINAPI CrashRecoverShell(EXCEPTION_POINTERS*) {
+    shell::RecoverFromJournal();
     shell::ForceRestoreCursor();
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -25,7 +26,7 @@ void ShowUsage() {
                 L"  （无选项）         启动并常驻托盘\n"
                 L"  --no-tray          不显示托盘图标\n"
                 L"  --settings         启动后直接打开设置窗口\n"
-                L"  --restore          恢复图标与任务栏显示（发送给已运行实例）\n"
+                L"  --restore          恢复图标、任务栏、自动隐藏设置与光标（有运行实例时转发，无实例时直接恢复残留状态）\n"
                 L"  --toggle-icons     切换桌面图标显示 / 隐藏\n"
                 L"  --toggle-taskbar   切换任务栏显示 / 隐藏\n"
                 L"  --toggle-full      切换全部（图标 + 任务栏）显示 / 隐藏\n"
@@ -38,7 +39,7 @@ void ShowUsage() {
 
 int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    SetUnhandledExceptionFilter(CrashRestoreCursor);
+    SetUnhandledExceptionFilter(CrashRecoverShell);
 
     int action = kCliNone;
     bool noTray = false;
@@ -90,9 +91,18 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         return rc;
     }
 
-    // 没有常驻实例时，切换 / 恢复 / 退出类命令无需启动程序
-    if (action == kCliRestore || action == kCliToggleIcons || action == kCliToggleTaskbar ||
-        action == kCliToggleFull || action == kCliExit) {
+    // 没有常驻实例时：--restore 直接按状态日志恢复上次被强杀 / 崩溃留下的系统外壳状态
+    if (action == kCliRestore) {
+        shell::RecoverFromJournal();
+        shell::SyncIcons(false);
+        shell::ShowTaskbars();
+        shell::ForceRestoreCursor();
+        CloseHandle(mutex);
+        return 0;
+    }
+    // 没有常驻实例时，其余切换 / 退出类命令无需启动程序
+    if (action == kCliToggleIcons || action == kCliToggleTaskbar || action == kCliToggleFull ||
+        action == kCliExit) {
         CloseHandle(mutex);
         return 0;
     }

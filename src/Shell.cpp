@@ -78,6 +78,33 @@ std::wstring ExePath() {
     return std::wstring(buf, n);
 }
 
+constexpr wchar_t kJournalSection[] = L"Shell";
+constexpr wchar_t kTaskbarFull[] = L"full";
+constexpr wchar_t kTaskbarAutoHide[] = L"autohide";
+
+std::wstring JournalPath() {
+    wchar_t appdata[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+    std::wstring dir;
+    if (n > 0 && n < MAX_PATH) {
+        dir.assign(appdata, n);
+        dir += L"\\DeskHider";
+    } else {
+        dir = L".";
+    }
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\shell-state.ini";
+}
+
+void DeleteJournalFiles(const std::wstring& path) {
+    DeleteFileW(path.c_str());
+    DeleteFileW((path + L".tmp").c_str());
+}
+
+void PutJournalString(const std::wstring& path, const wchar_t* key, const std::wstring& value) {
+    WritePrivateProfileStringW(kJournalSection, key, value.c_str(), path.c_str());
+}
+
 }  // namespace
 
 HWND shell::FindDesktopListView() {
@@ -105,8 +132,55 @@ std::vector<HWND> shell::FindTaskbars() {
     return bars;
 }
 
-void shell::SyncIcons(bool hide) {
-    HWND lv = FindDesktopListView();
+bool shell::LoadShellJournal(ShellJournal& out) {
+    out = ShellJournal{};
+    const std::wstring path = JournalPath();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    out.iconsHidden = GetPrivateProfileIntW(kJournalSection, L"IconsHidden", 0, path.c_str()) != 0;
+    wchar_t taskbar[16] = {};
+    GetPrivateProfileStringW(kJournalSection, L"Taskbar", L"", taskbar, static_cast<DWORD>(std::size(taskbar)),
+                             path.c_str());
+    if (wcscmp(taskbar, kTaskbarFull) == 0) {
+        out.taskbar = ShellTaskbarState::Full;
+    } else if (wcscmp(taskbar, kTaskbarAutoHide) == 0) {
+        out.taskbar = ShellTaskbarState::AutoHide;
+    }
+    out.autoHideOriginal =
+        static_cast<UINT>(GetPrivateProfileIntW(kJournalSection, L"AutoHideOriginal", ABS_ALWAYSONTOP, path.c_str()));
+    out.cursorHidden = GetPrivateProfileIntW(kJournalSection, L"CursorHidden", 0, path.c_str()) != 0;
+    return out.iconsHidden || out.taskbar != ShellTaskbarState::None || out.cursorHidden;
+}
+
+void shell::ClearShellJournal() {
+    DeleteJournalFiles(JournalPath());
+}
+
+void shell::SaveShellJournal(const ShellJournal& journal) {
+    if (!journal.iconsHidden && journal.taskbar == ShellTaskbarState::None && !journal.cursorHidden) {
+        ClearShellJournal();
+        return;
+    }
+    const std::wstring path = JournalPath();
+    const std::wstring tmp = path + L".tmp";
+    DeleteFileW(tmp.c_str());
+    PutJournalString(tmp, L"IconsHidden", journal.iconsHidden ? L"1" : L"0");
+    const wchar_t* taskbar = L"none";
+    if (journal.taskbar == ShellTaskbarState::Full) taskbar = kTaskbarFull;
+    else if (journal.taskbar == ShellTaskbarState::AutoHide) taskbar = kTaskbarAutoHide;
+    PutJournalString(tmp, L"Taskbar", taskbar);
+    PutJournalString(tmp, L"AutoHideOriginal", std::to_wstring(journal.autoHideOriginal));
+    PutJournalString(tmp, L"CursorHidden", journal.cursorHidden ? L"1" : L"0");
+    // 先写临时文件再整体替换，避免写到一半被强杀留下残缺日志
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        CopyFileW(tmp.c_str(), path.c_str(), FALSE);
+        DeleteFileW(tmp.c_str());
+    }
+}
+
+namespace {
+
+void RawSyncIcons(bool hide) {
+    HWND lv = shell::FindDesktopListView();
     if (!lv) return;
     const BOOL visible = IsWindowVisible(lv);
     if (hide && visible) {
@@ -116,24 +190,123 @@ void shell::SyncIcons(bool hide) {
     }
 }
 
-void shell::HideTaskbarsFull() {
-    for (HWND h : FindTaskbars()) {
+void RawHideTaskbarsFull() {
+    for (HWND h : shell::FindTaskbars()) {
         if (IsWindowVisible(h)) ShowWindowAsync(h, SW_HIDE);
     }
 }
 
-void shell::ShowTaskbars() {
-    for (HWND h : FindTaskbars()) {
+void RawShowTaskbars() {
+    for (HWND h : shell::FindTaskbars()) {
         if (!IsWindowVisible(h)) ShowWindowAsync(h, SW_SHOWNOACTIVATE);
     }
 }
 
-void shell::SetTaskbarAutoHidden(bool hide, UINT restoreState) {
+void RawSetTaskbarAutoHidden(bool hide, UINT restoreState) {
     APPBARDATA abd{sizeof(abd)};
-    for (HWND h : FindTaskbars()) {
+    for (HWND h : shell::FindTaskbars()) {
         abd.hWnd = h;
         abd.lParam = hide ? ABS_AUTOHIDE : restoreState;
         SHAppBarMessage(ABM_SETSTATE, &abd);
+    }
+}
+
+}  // namespace
+
+bool shell::RecoverFromJournal() {
+    ShellJournal journal;
+    if (!LoadShellJournal(journal)) {
+        ClearShellJournal();
+        return false;
+    }
+    if (journal.iconsHidden) RawSyncIcons(false);
+    if (journal.taskbar == ShellTaskbarState::Full) {
+        RawShowTaskbars();
+    } else if (journal.taskbar == ShellTaskbarState::AutoHide) {
+        RawSetTaskbarAutoHidden(false, journal.autoHideOriginal);
+    }
+    if (journal.cursorHidden) {
+        g_cursorHidden.store(false);
+        RestoreSystemCursors();
+    }
+    ClearShellJournal();
+    return true;
+}
+
+void shell::SyncIcons(bool hide) {
+    HWND lv = FindDesktopListView();
+    if (!lv) return;
+    const BOOL visible = IsWindowVisible(lv);
+    if (hide && visible) {
+        ShellJournal journal;
+        if (!LoadShellJournal(journal) || !journal.iconsHidden) {
+            journal.iconsHidden = true;
+            SaveShellJournal(journal);
+        }
+        ShowWindowAsync(lv, SW_HIDE);
+    } else if (!hide && !visible) {
+        ShowWindowAsync(lv, SW_SHOWNOACTIVATE);
+        ShellJournal journal;
+        if (LoadShellJournal(journal) && journal.iconsHidden) {
+            journal.iconsHidden = false;
+            SaveShellJournal(journal);
+        }
+    }
+}
+
+void shell::HideTaskbarsFull() {
+    bool anyVisible = false;
+    for (HWND h : FindTaskbars()) {
+        if (IsWindowVisible(h)) {
+            anyVisible = true;
+            break;
+        }
+    }
+    if (!anyVisible) return;
+    ShellJournal journal;
+    LoadShellJournal(journal);
+    if (journal.taskbar != ShellTaskbarState::Full) {
+        journal.taskbar = ShellTaskbarState::Full;
+        SaveShellJournal(journal);
+    }
+    RawHideTaskbarsFull();
+}
+
+void shell::ShowTaskbars() {
+    const std::vector<HWND> bars = FindTaskbars();
+    bool anyHidden = false;
+    for (HWND h : bars) {
+        if (!IsWindowVisible(h)) {
+            anyHidden = true;
+            break;
+        }
+    }
+    if (!anyHidden) return;
+    RawShowTaskbars();
+    ShellJournal journal;
+    if (LoadShellJournal(journal) && journal.taskbar == ShellTaskbarState::Full) {
+        journal.taskbar = ShellTaskbarState::None;
+        SaveShellJournal(journal);
+    }
+}
+
+void shell::SetTaskbarAutoHidden(bool hide, UINT restoreState) {
+    if (hide) {
+        ShellJournal journal;
+        LoadShellJournal(journal);
+        if (journal.taskbar != ShellTaskbarState::AutoHide || journal.autoHideOriginal != restoreState) {
+            journal.taskbar = ShellTaskbarState::AutoHide;
+            journal.autoHideOriginal = restoreState;
+            SaveShellJournal(journal);
+        }
+        RawSetTaskbarAutoHidden(true, restoreState);
+    } else {
+        RawSetTaskbarAutoHidden(false, restoreState);
+        ShellJournal journal;
+        if (LoadShellJournal(journal) && journal.taskbar == ShellTaskbarState::AutoHide) {
+            journal.taskbar = ShellTaskbarState::None;
+            SaveShellJournal(journal);
+        }
     }
 }
 
@@ -255,10 +428,25 @@ bool shell::AutoStartSet(bool enabled) {
 void shell::SetCursorHidden(bool hidden) {
     if (hidden == g_cursorHidden.load()) return;
     if (hidden) {
-        if (ReplaceSystemCursorsWithBlank()) g_cursorHidden.store(true);
+        ShellJournal journal;
+        LoadShellJournal(journal);
+        journal.cursorHidden = true;
+        SaveShellJournal(journal);
+        if (ReplaceSystemCursorsWithBlank()) {
+            g_cursorHidden.store(true);
+        } else {
+            LoadShellJournal(journal);
+            journal.cursorHidden = false;
+            SaveShellJournal(journal);
+        }
     } else {
         g_cursorHidden.store(false);
         RestoreSystemCursors();
+        ShellJournal journal;
+        if (LoadShellJournal(journal) && journal.cursorHidden) {
+            journal.cursorHidden = false;
+            SaveShellJournal(journal);
+        }
     }
 }
 
@@ -267,5 +455,11 @@ bool shell::IsCursorHidden() {
 }
 
 void shell::ForceRestoreCursor() {
-    if (g_cursorHidden.exchange(false)) RestoreSystemCursors();
+    g_cursorHidden.store(false);
+    RestoreSystemCursors();
+    ShellJournal journal;
+    if (LoadShellJournal(journal) && journal.cursorHidden) {
+        journal.cursorHidden = false;
+        SaveShellJournal(journal);
+    }
 }
