@@ -3,6 +3,8 @@
 #include <commctrl.h>
 #include <shellscalingapi.h>
 
+#include "Version.h"
+
 namespace {
 
 constexpr wchar_t kDlgClass[] = L"DeskHider.SettingsWindow";
@@ -489,7 +491,8 @@ bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, A
     int y = 0;
     settings_layout::CenterInWorkArea(work, wndW, wndH, x, y);
 
-    HWND hwnd = CreateWindowExW(exStyle, kDlgClass, L"DeskHider 设置", style, x, y, wndW, wndH, owner, nullptr,
+    const std::wstring title = std::wstring(L"DeskHider v") + deskhider::kVersion + L" 设置";
+    HWND hwnd = CreateWindowExW(exStyle, kDlgClass, title.c_str(), style, x, y, wndW, wndH, owner, nullptr,
                                 hInst, &ctx);
     if (!hwnd) return false;
 

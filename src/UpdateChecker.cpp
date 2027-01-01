@@ -1,0 +1,421 @@
+#include "UpdateChecker.h"
+
+#include <windows.h>
+#include <winhttp.h>
+
+#include <cstdint>
+#include <cstdlib>
+#include <string>
+
+namespace {
+
+constexpr size_t kMaxResponseBytes = 512 * 1024;
+constexpr wchar_t kApiHost[] = L"api.github.com";
+constexpr wchar_t kApiPath[] = L"/repos/chenw34/DeskHider/releases/latest";
+constexpr wchar_t kReleaseUrlPrefix[] = L"https://github.com/chenw34/DeskHider/";
+
+void SkipWs(const std::string& s, size_t& i) {
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+}
+
+int HexDigit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+void AppendUtf8(uint32_t cp, std::string& out) {
+    if (cp <= 0x7F) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+bool ParseHex4(const std::string& s, size_t& i, uint32_t& value) {
+    if (i + 4 > s.size()) return false;
+    uint32_t v = 0;
+    for (int k = 0; k < 4; ++k) {
+        const int d = HexDigit(s[i + k]);
+        if (d < 0) return false;
+        v = (v << 4) | static_cast<uint32_t>(d);
+    }
+    i += 4;
+    value = v;
+    return true;
+}
+
+bool ParseJsonString(const std::string& s, size_t& i, std::string& out) {
+    if (i >= s.size() || s[i] != '"') return false;
+    ++i;
+    out.clear();
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i++]);
+        if (c == '"') return true;
+        if (c < 0x20) return false;
+        if (c != '\\') {
+            out.push_back(static_cast<char>(c));
+            continue;
+        }
+        if (i >= s.size()) return false;
+        const char esc = s[i++];
+        switch (esc) {
+            case '"':
+            case '\\':
+            case '/':
+                out.push_back(esc);
+                break;
+            case 'b':
+                out.push_back('\b');
+                break;
+            case 'f':
+                out.push_back('\f');
+                break;
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
+            case 'u': {
+                uint32_t cp = 0;
+                if (!ParseHex4(s, i, cp)) return false;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    // 代理对：合并低代理项
+                    if (i + 2 <= s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+                        const size_t save = i;
+                        i += 2;
+                        uint32_t low = 0;
+                        if (!ParseHex4(s, i, low)) return false;
+                        if (low >= 0xDC00 && low <= 0xDFFF) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                        } else {
+                            i = save;
+                        }
+                    }
+                }
+                AppendUtf8(cp, out);
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
+bool SkipJsonString(const std::string& s, size_t& i) {
+    if (i >= s.size() || s[i] != '"') return false;
+    ++i;
+    while (i < s.size()) {
+        const char c = s[i++];
+        if (c == '"') return true;
+        if (c == '\\') {
+            if (i >= s.size()) return false;
+            if (s[i++] == 'u') {
+                if (i + 4 > s.size()) return false;
+                for (int k = 0; k < 4; ++k) {
+                    if (HexDigit(s[i + k]) < 0) return false;
+                }
+                i += 4;
+            }
+        }
+    }
+    return false;
+}
+
+bool SkipJsonValue(const std::string& s, size_t& i);
+
+bool SkipJsonObject(const std::string& s, size_t& i) {
+    if (i >= s.size() || s[i] != '{') return false;
+    ++i;
+    SkipWs(s, i);
+    if (i < s.size() && s[i] == '}') {
+        ++i;
+        return true;
+    }
+    while (i < s.size()) {
+        SkipWs(s, i);
+        if (!SkipJsonString(s, i)) return false;
+        SkipWs(s, i);
+        if (i >= s.size() || s[i] != ':') return false;
+        ++i;
+        SkipWs(s, i);
+        if (!SkipJsonValue(s, i)) return false;
+        SkipWs(s, i);
+        if (i >= s.size()) return false;
+        if (s[i] == ',') {
+            ++i;
+            continue;
+        }
+        if (s[i] == '}') {
+            ++i;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool SkipJsonArray(const std::string& s, size_t& i) {
+    if (i >= s.size() || s[i] != '[') return false;
+    ++i;
+    SkipWs(s, i);
+    if (i < s.size() && s[i] == ']') {
+        ++i;
+        return true;
+    }
+    while (i < s.size()) {
+        SkipWs(s, i);
+        if (!SkipJsonValue(s, i)) return false;
+        SkipWs(s, i);
+        if (i >= s.size()) return false;
+        if (s[i] == ',') {
+            ++i;
+            continue;
+        }
+        if (s[i] == ']') {
+            ++i;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool SkipJsonValue(const std::string& s, size_t& i) {
+    SkipWs(s, i);
+    if (i >= s.size()) return false;
+    const char c = s[i];
+    if (c == '"') return SkipJsonString(s, i);
+    if (c == '{') return SkipJsonObject(s, i);
+    if (c == '[') return SkipJsonArray(s, i);
+    const size_t start = i;
+    while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']' && s[i] != ' ' && s[i] != '\t' &&
+           s[i] != '\r' && s[i] != '\n') {
+        ++i;
+    }
+    return i > start;
+}
+
+bool FindTopLevelStringField(const std::string& json, const char* key, std::string& out) {
+    size_t i = 0;
+    SkipWs(json, i);
+    if (i >= json.size() || json[i] != '{') return false;
+    ++i;
+    SkipWs(json, i);
+    if (i < json.size() && json[i] == '}') return false;
+    while (i < json.size()) {
+        SkipWs(json, i);
+        std::string name;
+        if (!ParseJsonString(json, i, name)) return false;
+        SkipWs(json, i);
+        if (i >= json.size() || json[i] != ':') return false;
+        ++i;
+        SkipWs(json, i);
+        if (name == key) {
+            return ParseJsonString(json, i, out);
+        }
+        if (!SkipJsonValue(json, i)) return false;
+        SkipWs(json, i);
+        if (i >= json.size()) return false;
+        if (json[i] == ',') {
+            ++i;
+            continue;
+        }
+        if (json[i] == '}') return false;
+        return false;
+    }
+    return false;
+}
+
+bool ParseVersion(const std::wstring& text, int parts[3]) {
+    size_t i = 0;
+    if (i < text.size() && (text[i] == L'v' || text[i] == L'V')) ++i;
+    if (i >= text.size()) return false;
+    for (int k = 0; k < 3; ++k) {
+        const size_t start = i;
+        int value = 0;
+        while (i < text.size() && text[i] >= L'0' && text[i] <= L'9') {
+            if (value > 100000) return false;
+            value = value * 10 + (text[i] - L'0');
+            ++i;
+        }
+        if (i == start) return false;
+        parts[k] = value;
+        if (k < 2) {
+            if (i >= text.size() || text[i] != L'.') break;
+            ++i;
+        }
+    }
+    return i == text.size();
+}
+
+std::wstring WinError(const wchar_t* action, DWORD code) {
+    return std::wstring(action) + L"（错误码 " + std::to_wstring(code) + L"）";
+}
+
+struct InternetHandle {
+    HINTERNET h = nullptr;
+    ~InternetHandle() {
+        if (h) WinHttpCloseHandle(h);
+    }
+    InternetHandle() = default;
+    InternetHandle(const InternetHandle&) = delete;
+    InternetHandle& operator=(const InternetHandle&) = delete;
+};
+
+}  // namespace
+
+int update::CompareVersions(const std::wstring& a, const std::wstring& b) {
+    int va[3] = {0, 0, 0};
+    int vb[3] = {0, 0, 0};
+    if (!ParseVersion(a, va) || !ParseVersion(b, vb)) return 0;
+    for (int k = 0; k < 3; ++k) {
+        if (va[k] < vb[k]) return -1;
+        if (va[k] > vb[k]) return 1;
+    }
+    return 0;
+}
+
+bool update::ParseLatestReleaseJson(const std::string& json, ReleaseInfo& out) {
+    std::string tag;
+    std::string url;
+    if (!FindTopLevelStringField(json, "tag_name", tag) || tag.empty()) return false;
+    if (!FindTopLevelStringField(json, "html_url", url) || url.empty()) return false;
+    out.tagName = std::wstring(tag.begin(), tag.end());
+    out.htmlUrl = std::wstring(url.begin(), url.end());
+    return true;
+}
+
+std::string update::FetchLatestReleaseJson(const std::wstring& version, std::wstring& error) {
+    error.clear();
+    const std::wstring userAgent = L"DeskHider/" + version;
+    InternetHandle session;
+    session.h = WinHttpOpen(userAgent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                            WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session.h) {
+        error = WinError(L"初始化 WinHTTP 失败", GetLastError());
+        return {};
+    }
+    WinHttpSetTimeouts(session.h, 3000, 3000, 3000, 5000);
+
+    InternetHandle connect;
+    connect.h = WinHttpConnect(session.h, kApiHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!connect.h) {
+        error = WinError(L"连接 GitHub API 失败", GetLastError());
+        return {};
+    }
+
+    InternetHandle request;
+    request.h = WinHttpOpenRequest(connect.h, L"GET", kApiPath, nullptr, WINHTTP_NO_REFERER,
+                                   WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!request.h) {
+        error = WinError(L"创建更新请求失败", GetLastError());
+        return {};
+    }
+
+    const std::wstring headers = L"User-Agent: " + userAgent +
+                                 L"\r\nAccept: application/vnd.github+json\r\n"
+                                 L"X-GitHub-Api-Version: 2022-11-28\r\n";
+    if (!WinHttpAddRequestHeaders(request.h, headers.c_str(), static_cast<DWORD>(-1),
+                                  WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE)) {
+        error = WinError(L"设置请求头失败", GetLastError());
+        return {};
+    }
+    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+        error = WinError(L"发送请求失败", GetLastError());
+        return {};
+    }
+    if (!WinHttpReceiveResponse(request.h, nullptr)) {
+        error = WinError(L"读取响应失败", GetLastError());
+        return {};
+    }
+
+    DWORD status = 0;
+    DWORD statusSize = sizeof(status);
+    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+        error = WinError(L"读取 HTTP 状态码失败", GetLastError());
+        return {};
+    }
+    if (status != 200) {
+        error = L"GitHub API 返回 HTTP " + std::to_wstring(status);
+        if (status == 403 || status == 429) error += L"（可能触发访问频率限制）";
+        return {};
+    }
+
+    std::string body;
+    for (;;) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request.h, &available)) {
+            error = WinError(L"读取响应内容失败", GetLastError());
+            return {};
+        }
+        if (available == 0) break;
+        if (body.size() + static_cast<size_t>(available) > kMaxResponseBytes) {
+            error = L"GitHub API 响应内容过大";
+            return {};
+        }
+        std::string chunk(available, '\0');
+        DWORD read = 0;
+        if (!WinHttpReadData(request.h, chunk.data(), available, &read)) {
+            error = WinError(L"读取响应内容失败", GetLastError());
+            return {};
+        }
+        if (read == 0) break;
+        chunk.resize(read);
+        body += chunk;
+    }
+    return body;
+}
+
+update::CheckResult update::CheckLatestRelease(const std::wstring& currentVersion) {
+    CheckResult result;
+    result.currentVersion = currentVersion;
+    int currentParts[3] = {0, 0, 0};
+    if (!ParseVersion(currentVersion, currentParts)) {
+        result.error = L"当前版本号无效";
+        return result;
+    }
+
+    std::wstring fetchError;
+    const std::string json = FetchLatestReleaseJson(currentVersion, fetchError);
+    if (!fetchError.empty()) {
+        result.error = fetchError;
+        return result;
+    }
+    ReleaseInfo info;
+    if (!ParseLatestReleaseJson(json, info)) {
+        result.error = L"无法解析更新信息";
+        return result;
+    }
+    if (info.htmlUrl.rfind(kReleaseUrlPrefix, 0) != 0) {
+        result.error = L"更新链接不是本仓库的 GitHub Release 地址";
+        return result;
+    }
+    int latestParts[3] = {0, 0, 0};
+    if (!ParseVersion(info.tagName, latestParts)) {
+        result.error = L"无法识别最新版本号";
+        return result;
+    }
+    result.ok = true;
+    result.latestVersion = info.tagName;
+    result.releaseUrl = info.htmlUrl;
+    result.hasUpdate = CompareVersions(currentVersion, info.tagName) < 0;
+    return result;
+}

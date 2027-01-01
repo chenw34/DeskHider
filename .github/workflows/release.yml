@@ -23,12 +23,11 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          $stage = "stage\DeskHider"
-          New-Item -ItemType Directory -Force "$stage\docs" | Out-Null
+          $stage = "stage\DeskHider-$tag"
+          New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item dist\DeskHider.exe $stage
           Copy-Item README.md, LICENSE $stage
-          Copy-Item docs\settings-preview.png "$stage\docs"
-          Compress-Archive -Path "$stage\*" -DestinationPath "DeskHider-$tag-win64.zip" -Force
+          Compress-Archive -Path $stage -DestinationPath "DeskHider-$tag-win64.zip" -Force
 
       - name: Create GitHub Release
         shell: pwsh

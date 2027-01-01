@@ -6,12 +6,16 @@
 #include <wtsapi32.h>
 
 #include <iterator>
+#include <memory>
+#include <new>
 #include <string>
+#include <thread>
 
 #include "Hooks.h"
 #include "Log.h"
 #include "SettingsDialog.h"
 #include "Shell.h"
+#include "Version.h"
 
 namespace {
 
@@ -19,6 +23,7 @@ constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kTrayIconId = 1;
 constexpr int kTrayIconRes = 101;
 constexpr UINT kHousekeepingMs = 500;  // 常规巡检间隔；到点时按剩余毫秒精确触发，不靠轮询凑秒
+constexpr UINT kMsgUpdateResult = WM_APP + 5;
 
 enum MenuId : UINT {
     IDM_ENABLED = 1001,
@@ -29,6 +34,7 @@ enum MenuId : UINT {
     IDM_SETTINGS = 1020,
     IDM_AUTOSTART = 1021,
     IDM_OPEN_CONFIG = 1022,
+    IDM_CHECK_UPDATES = 1023,
     IDM_EXIT = 1030,
 };
 
@@ -184,9 +190,14 @@ LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
                     break;
             }
             return 0;
+        case kMsgUpdateResult: {
+            std::unique_ptr<update::CheckResult> result(reinterpret_cast<update::CheckResult*>(lp));
+            updateChecking_ = false;
+            if (result) HandleUpdateResult(*result);
+            return 0;
+        }
         case WM_APP_CLI:
-            switch (static_cast<int>(wp)) {
-                case kCliRestore:
+            switch (static_cast<int>(wp)) {                case kCliRestore:
                     core_.RestoreAll();
                     AfterStateChange();
                     break;
@@ -501,7 +512,8 @@ void App::UnregisterHotkeys() {
 // ---------------- 托盘 ----------------
 
 std::wstring App::BuildTooltip() const {
-    std::wstring s = L"DeskHider";
+    std::wstring s = L"DeskHider v";
+    s += deskhider::kVersion;
     if (core_.Paused()) {
         s += L" · 已暂停";
     } else if (!core_.Enabled()) {
@@ -564,6 +576,9 @@ void App::NotifyBalloon(const wchar_t* title, const wchar_t* text) {
 void App::ShowTrayMenu() {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
+    const std::wstring versionText = std::wstring(L"DeskHider v") + deskhider::kVersion;
+    AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, versionText.c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (core_.Enabled() ? MF_CHECKED : MF_UNCHECKED), IDM_ENABLED,
                 L"启用空闲自动隐藏");
     AppendMenuW(menu, MF_STRING | (core_.Paused() ? MF_CHECKED : MF_UNCHECKED), IDM_PAUSE,
@@ -578,6 +593,8 @@ void App::ShowTrayMenu() {
     AppendMenuW(menu, MF_STRING | (shell::AutoStartEnabled() ? MF_CHECKED : MF_UNCHECKED), IDM_AUTOSTART,
                 L"开机自启");
     AppendMenuW(menu, MF_STRING, IDM_OPEN_CONFIG, L"打开配置文件");
+    AppendMenuW(menu, MF_STRING | (updateChecking_ ? MF_GRAYED : 0), IDM_CHECK_UPDATES,
+                updateChecking_ ? L"正在检查更新..." : L"检查更新...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_EXIT, L"退出（恢复全部显示）");
 
@@ -631,11 +648,73 @@ void App::HandleMenuCommand(UINT cmd) {
         case IDM_OPEN_CONFIG:
             OpenConfigFile();
             break;
+        case IDM_CHECK_UPDATES:
+            CheckForUpdates();
+            break;
         case IDM_EXIT:
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
             break;
         default:
             break;
+    }
+}
+
+// ---------------- 检查更新 ----------------
+
+void App::CheckForUpdates() {
+    if (updateChecking_) return;
+    updateChecking_ = true;
+    if (trayAdded_) NotifyBalloon(L"DeskHider", L"正在检查更新...");
+    const HWND hwnd = hwnd_;
+    // 单次后台请求，不阻塞消息循环和输入钩子；结果通过窗口消息回到 UI 线程
+    try {
+        std::thread([hwnd]() {
+            update::CheckResult* result = nullptr;
+            try {
+                result = new update::CheckResult(update::CheckLatestRelease(deskhider::kVersion));
+            } catch (...) {
+                result = new (std::nothrow) update::CheckResult();
+                if (!result) return;
+                result->error = L"检查更新时发生内部错误";
+            }
+            if (!PostMessageW(hwnd, kMsgUpdateResult, 0, reinterpret_cast<LPARAM>(result))) {
+                delete result;
+            }
+        }).detach();
+    } catch (...) {
+        updateChecking_ = false;
+        logger::Error(L"Failed to start update check thread");
+        if (trayAdded_) NotifyBalloon(L"DeskHider", L"无法启动检查更新。");
+    }
+}
+
+void App::HandleUpdateResult(const update::CheckResult& result) {
+    const std::wstring current = std::wstring(L"v") + deskhider::kVersion;
+    if (!result.ok) {
+        logger::Warn(L"Update check failed: %ls", result.error.c_str());
+        const std::wstring text = L"检查更新失败：\n" + result.error + L"\n\n当前版本：" + current;
+        MessageBoxW(hwnd_, text.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
+        return;
+    }
+    logger::Info(L"Update check completed: current=%ls latest=%ls update=%d", current.c_str(),
+                 result.latestVersion.c_str(), result.hasUpdate ? 1 : 0);
+    if (!result.hasUpdate) {
+        const std::wstring text = L"当前已是最新版本：" + current;
+        MessageBoxW(hwnd_, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_OK);
+        return;
+    }
+    std::wstring latest = result.latestVersion;
+    if (latest.empty() || (latest[0] != L'v' && latest[0] != L'V')) latest = L"v" + latest;
+    const std::wstring text =
+        L"发现新版本：" + latest + L"\n当前版本：" + current + L"\n\n是否打开 GitHub Release 页面下载？";
+    if (MessageBoxW(hwnd_, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_YESNO) != IDYES) return;
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", result.releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(r) <= 32) {
+        logger::Warn(L"Failed to open release page: %ls", result.releaseUrl.c_str());
+        const std::wstring fallback = L"无法打开浏览器，请手动访问：\n" + result.releaseUrl;
+        MessageBoxW(hwnd_, fallback.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
+    } else {
+        logger::Info(L"Opened release page: %ls", result.releaseUrl.c_str());
     }
 }
 

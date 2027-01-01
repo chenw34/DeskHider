@@ -6,6 +6,7 @@
 #include "../src/Coverage.h"
 #include "../src/Hooks.h"
 #include "../src/SettingsDialog.h"
+#include "../src/UpdateChecker.h"
 
 static int g_fail = 0;
 
@@ -723,6 +724,34 @@ static void TestConfigIo() {
     RemoveDirectoryW(dir.c_str());
 }
 
+static void TestUpdateLogic() {
+    using namespace update;
+    CHECK(CompareVersions(L"0.3.0", L"v0.3.0") == 0);
+    CHECK(CompareVersions(L"0.3.0", L"0.10.0") == -1);
+    CHECK(CompareVersions(L"v1.0", L"1.0.0") == 0);
+    CHECK(CompareVersions(L"1.2.3", L"1.2.2") == 1);
+    CHECK(CompareVersions(L"0.3.0-beta", L"0.3.0") == 0);  // 非法格式按无效处理，不视为新版本
+
+    ReleaseInfo info;
+    const std::string json =
+        "{ \"url\": \"https://api.github.com/x\", \"assets\": [{\"tag_name\":\"nested\"}], "
+        "\"html_url\": \"https://github.com/chenw34/DeskHider/releases/tag/v0.3.0\", "
+        "\"tag_name\": \"v0.3.0\" }";
+    CHECK(ParseLatestReleaseJson(json, info));
+    CHECK(info.tagName == L"v0.3.0");
+    CHECK(info.htmlUrl == L"https://github.com/chenw34/DeskHider/releases/tag/v0.3.0");
+
+    ReleaseInfo escaped;
+    const std::string escapedJson =
+        "{\"tag_name\":\"v0.4.0\",\"html_url\":"
+        "\"https:\\/\\/github.com\\/chenw34\\/DeskHider\\/releases\\/tag\\/v0.4.0\"}";
+    CHECK(ParseLatestReleaseJson(escapedJson, escaped));
+    CHECK(escaped.tagName == L"v0.4.0");
+    CHECK(escaped.htmlUrl == L"https://github.com/chenw34/DeskHider/releases/tag/v0.4.0");
+    CHECK(!ParseLatestReleaseJson("{\"tag_name\":\"v0.4.0\"}", escaped));
+    CHECK(!ParseLatestReleaseJson("not json", escaped));
+}
+
 int main() {
     TestIdleTimeoutAutoHide();
     TestInputRestoresAuto();
@@ -749,6 +778,7 @@ int main() {
     TestSettingsLayout();
     TestDefaultConfig();
     TestConfigIo();
+    TestUpdateLogic();
 
     if (g_fail == 0) {
         std::printf("core_tests: ALL PASSED\n");

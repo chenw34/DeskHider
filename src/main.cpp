@@ -11,6 +11,7 @@
 #include "Hooks.h"
 #include "Log.h"
 #include "Shell.h"
+#include "Version.h"
 #include "Watchdog.h"
 
 namespace {
@@ -31,19 +32,40 @@ LONG WINAPI CrashRecoverShell(EXCEPTION_POINTERS* ep) {
 }
 
 void ShowUsage() {
-    MessageBoxW(nullptr,
-                L"DeskHider — 桌面图标 / 任务栏自动隐藏工具\n\n"
-                L"用法：DeskHider.exe [选项]\n"
-                L"  （无选项）         启动并常驻托盘\n"
-                L"  --no-tray          不显示托盘图标\n"
-                L"  --settings         启动后直接打开设置窗口\n"
-                L"  --restore          恢复图标、任务栏、自动隐藏设置与光标（有运行实例时转发，无实例时直接恢复残留状态）\n"
-                L"  --toggle-icons     切换桌面图标显示 / 隐藏\n"
-                L"  --toggle-taskbar   切换任务栏显示 / 隐藏\n"
-                L"  --toggle-full      切换全部（图标 + 任务栏）显示 / 隐藏\n"
-                L"  --exit             恢复全部显示并退出已运行实例\n"
-                L"  --help             显示本帮助",
-                L"DeskHider", MB_ICONINFORMATION | MB_OK);
+    const std::wstring versionLine = std::wstring(L"当前版本：v") + deskhider::kVersion + L"\n\n";
+    const std::wstring text =
+        L"DeskHider — 桌面图标 / 任务栏自动隐藏工具\n" + versionLine +
+        L"用法：DeskHider.exe [选项]\n"
+        L"  （无选项）         启动并常驻托盘\n"
+        L"  --no-tray          不显示托盘图标\n"
+        L"  --settings         启动后直接打开设置窗口\n"
+        L"  --restore          恢复图标、任务栏、自动隐藏设置与光标（有运行实例时转发，无实例时直接恢复残留状态）\n"
+        L"  --toggle-icons     切换桌面图标显示 / 隐藏\n"
+        L"  --toggle-taskbar   切换任务栏显示 / 隐藏\n"
+        L"  --toggle-full      切换全部（图标 + 任务栏）显示 / 隐藏\n"
+        L"  --exit             恢复全部显示并退出已运行实例\n"
+        L"  --version          显示版本号\n"
+        L"  --help             显示本帮助";
+    MessageBoxW(nullptr, text.c_str(), L"DeskHider", MB_ICONINFORMATION | MB_OK);
+}
+
+void ShowVersion() {
+    const std::wstring text = std::wstring(L"DeskHider v") + deskhider::kVersion + L"\r\n";
+    std::string bytes;
+    bytes.reserve(text.size());
+    for (const wchar_t c : text) bytes.push_back(static_cast<char>(c));
+    auto writeOut = [&bytes](HANDLE out) {
+        if (!out || out == INVALID_HANDLE_VALUE || GetFileType(out) == FILE_TYPE_UNKNOWN) return false;
+        DWORD written = 0;
+        return WriteFile(out, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) != FALSE;
+    };
+    // GUI 子系统程序：优先写继承的 stdout（重定向/管道），否则附着父控制台；都没有时退回消息框
+    bool wrote = writeOut(GetStdHandle(STD_OUTPUT_HANDLE));
+    if (!wrote && AttachConsole(ATTACH_PARENT_PROCESS)) {
+        wrote = writeOut(GetStdHandle(STD_OUTPUT_HANDLE));
+        FreeConsole();
+    }
+    if (!wrote) MessageBoxW(nullptr, text.c_str(), L"DeskHider", MB_ICONINFORMATION | MB_OK);
 }
 
 }  // namespace
@@ -75,6 +97,10 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 action = kCliToggleFull;
             } else if (a == L"--exit") {
                 action = kCliExit;
+            } else if (a == L"--version" || a == L"-v") {
+                ShowVersion();
+                LocalFree(argv);
+                return 0;
             } else if (a == L"--help" || a == L"-h" || a == L"/?") {
                 ShowUsage();
                 LocalFree(argv);

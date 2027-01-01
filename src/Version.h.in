@@ -1,0 +1,6 @@
+#pragma once
+
+// 由 CMake 根据 project(... VERSION ...) 生成，保证界面、命令行与资源版本一致
+namespace deskhider {
+inline constexpr wchar_t kVersion[] = L"@PROJECT_VERSION@";
+}  // namespace deskhider

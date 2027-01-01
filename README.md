@@ -62,7 +62,7 @@
 
 ## 设置窗口
 
-![设置窗口预览（150% 缩放，Windows 10 22H2）](docs/settings-preview.png)
+![设置窗口预览（150% 缩放，Windows 10 22H2）](https://raw.githubusercontent.com/chenw34/DeskHider/master/docs/settings-preview.png)
 
 托盘右键 → 设置...：Win32 原生对话框，启用 Common Controls v6 视觉样式（现代主题控件：圆角下拉框、悬停/焦点态复选框与按钮），使用系统消息字体，按所在显示器的 DPI（Per-Monitor V2）等比缩放整个布局，1.5 倍缩放下不再出现文字截断或重叠。窗口位置限制在鼠标所在显示器的工作区内；当原生 DPI 下窗口高于或宽于工作区时，会按可用空间等比缩小有效 DPI（标题栏与边框仍按原生 DPI 绘制），保证低分辨率或高缩放下按钮与文字不被裁掉。分三组：
 
@@ -106,7 +106,7 @@ ToggleTaskbar=Ctrl+Alt+T   ; 切换任务栏
 - 主进程初始化成功后会自动拉起同 exe 的守护进程（命令行 `DeskHider.exe --watchdog <主进程PID>`，无窗口、低优先级，常驻工作集已裁剪）。守护进程不注册钩子也不参与界面交互，只等待主进程退出。
 - 主进程被任务管理器 / `Stop-Process` / `taskkill /F` 单独强杀或崩溃退出后，守护进程检查 `shell-state.ini` 的 `OwnerPid` 是否等于已退出的主进程 PID：匹配则恢复桌面图标、任务栏、系统自动隐藏原始设置与光标并删除状态日志；不匹配（例如新实例已接管并写入新状态）或无残留日志时不做任何系统修改，随后自行退出。
 - 正常退出（托盘退出 / `--exit` / 注销关机）会先恢复并清除状态日志，守护进程醒来后直接退出，不会误恢复。
-- 运行日志写入 `%APPDATA%\DeskHider\DeskHider.log`（UTF-8 文本，追加写入，超过 1 MB 自动轮转到 `DeskHider.log.1`）。日志覆盖主进程启动 / 正常退出、未处理异常代码与地址、守护进程启动及拉起失败原因、主进程退出时是否存在待恢复状态、恢复动作及结果、状态日志保存失败、配置保存失败、热键注册失败等，仅在低频事件记录，不在输入钩子与定时巡检路径写日志。
+- 运行日志写入 `%APPDATA%\DeskHider\DeskHider.log`（UTF-8 文本，追加写入，超过 1 MB 自动轮转到 `DeskHider.log.1`）。日志覆盖主进程启动 / 正常退出、未处理异常代码与地址、守护进程启动及拉起失败原因、主进程退出时是否存在待恢复状态、恢复动作及结果、状态日志保存失败、配置保存失败、热键注册失败、手动检查更新结果与网络错误等，仅在低频事件记录，不在输入钩子与定时巡检路径写日志。
 - `taskkill /T /F` 之类连同子进程树一次性杀掉主进程与守护进程的方式无法自动恢复，此时重新运行 DeskHider 或执行 `DeskHider.exe --restore` 仍会按状态日志恢复。
 
 ## 命令行
@@ -120,8 +120,11 @@ DeskHider.exe --toggle-icons  切换桌面图标
 DeskHider.exe --toggle-taskbar 切换任务栏
 DeskHider.exe --toggle-full   切换全部（图标 + 任务栏）
 DeskHider.exe --exit          恢复全部显示并退出已运行实例
+DeskHider.exe --version       显示当前版本号
 DeskHider.exe --help          显示帮助
 ```
+
+托盘菜单底部还有“检查更新...”：仅在手动点击时后台请求 GitHub Releases API，比较当前版本与最新 Release，有新版本时提示并可打开 Release 页面，不自动下载或替换 exe；网络失败会写入运行日志并提示，不影响隐藏等主功能。
 
 命令行指令通过单实例互斥体 + `FindWindow` 转发给已运行实例的隐藏消息窗口；没有运行中的实例时，`--restore` 会直接按状态日志恢复上次被强杀 / 崩溃留下的隐藏任务栏、桌面图标、系统自动隐藏设置与系统光标，其余切换 / 退出类命令直接退出。`--watchdog <pid>` 为内部守护进程入口，由主进程自动拉起，不需要手工执行。
 
@@ -145,7 +148,7 @@ build\Release\core_tests.exe
 
 - 版本号在 `CMakeLists.txt` 的 `project(DeskHider VERSION x.y.z ...)` 中维护，`resource.rc.in` 会把它写入 exe 的版本资源（文件属性 → 详细信息可见）。
 - `.github/workflows/ci.yml`：推送 `master` 和提交 PR 时在 `windows-latest` 上执行 `build.ps1`（CMake Release 编译 + `core_tests` 单测）。
-- `.github/workflows/release.yml`：推送 `v*` 标签（如 `v0.1.0`）时自动构建、跑单测、打包 `DeskHider-v0.1.0-win64.zip`（含 `DeskHider.exe`、`README.md`、`LICENSE`、`docs/settings-preview.png`）并创建 GitHub Release。
+- `.github/workflows/release.yml`：推送 `v*` 标签时自动构建、跑单测、打包 `DeskHider-v<版本>-win64.zip` 并创建 GitHub Release。压缩包内为顶层目录 `DeskHider-v<版本>/`，仅包含 `DeskHider.exe`、`README.md`、`LICENSE`（不再附带设置截图）；版本号同时写入 exe 文件属性，`DeskHider.exe --version`、托盘悬停提示、托盘菜单顶部与设置窗口标题也会显示当前版本。
 - 发版步骤：修改 `CMakeLists.txt` 的版本号并提交 → 创建并推送标签：
   ```powershell
   git tag -a v0.1.0 -m "v0.1.0"
@@ -168,7 +171,8 @@ DeskHider/
 ├─ docs/settings-preview.png # 设置窗口预览图
 ├─ tools/gen_icon.py       # 图标生成脚本（纯标准库）
 ├─ src/
-│  ├─ main.cpp             # 入口：DPI、命令行解析、单实例与指令转发
+│  ├─ main.cpp             # 入口：DPI、命令行解析、版本输出、单实例与指令转发
+│  ├─ Version.h.in         # CMake 生成的版本号头文件模板
 │  ├─ App.h/.cpp           # 编排：隐藏消息窗口、托盘、菜单、热键、动态定时器、会话事件与状态同步
 │  ├─ Core.h/.cpp          # 纯逻辑状态机（Visible / HiddenAuto / HiddenManual，可单测）
 │  ├─ Config.h/.cpp        # 配置结构、INI 读写、热键字符串解析与格式化
@@ -176,6 +180,7 @@ DeskHider/
 │  ├─ Shell.h/.cpp         # 桌面图标 / 任务栏 / 自动隐藏 / 状态日志与恢复 / 事件守护 / 全屏与分屏覆盖判定 / 开机自启
 │  ├─ Watchdog.h/.cpp      # 守护进程：拉起、等待主进程退出、按 OwnerPid 归属恢复外壳状态
 │  ├─ Log.h/.cpp           # 轻量 UTF-8 追加日志与 1 MB 轮转
+│  ├─ UpdateChecker.h/.cpp # GitHub Releases 手动检查更新、版本比较与 JSON 解析
 │  ├─ Coverage.h           # 纯几何工具：判断多个矩形并集是否完整覆盖目标区域（可单测）
 │  └─ SettingsDialog.h/.cpp# Win32 设置窗口（DPI 缩放、按工作区自适应、主题控件、热键录制）
 └─ tests/core_tests.cpp    # 状态机 + 热键解析 + 精确定时单元测试
@@ -183,7 +188,7 @@ DeskHider/
 
 ## 测试
 
-- `tests/core_tests.cpp`：25 组用例，覆盖空闲超时边界、输入唤醒与唤醒窗口、手动/自动隐藏共存、隐藏期间光标状态（自动与手动隐藏均隐藏光标、输入只还原光标不改变隐藏状态、恢复全部显示后复位）、分屏矩形并集覆盖判定与分屏铺满暂停/开关隔离、全屏暂停计时与全屏期间屏蔽所有隐藏操作（应急恢复除外）、暂停/禁用恢复、配置热切换、热键解析与格式化（含拒绝 Win 组合键）、精确定时到点计算（`MsUntilAutoHide`）、快捷切换循环隐藏（默认顺序 + 两种自定义顺序 + 自动隐藏态接入）、`IdleInput=buttons` 鼠标消息过滤、设置窗口按工作区的自适应 DPI 与副屏负坐标居中、默认配置（含默认触发快捷键 Ctrl+Alt+X、默认鼠标触发键不使用、默认目标为两者、默认循环顺序、光标隐藏默认开启）、配置读写往返 / 旧 MouseX2 迁移 / 删除 Trigger 行 / 非法值回退（使用临时 APPDATA 目录，不触碰真实配置）等。
+- `tests/core_tests.cpp`：26 组用例，覆盖空闲超时边界、输入唤醒与唤醒窗口、手动/自动隐藏共存、隐藏期间光标状态（自动与手动隐藏均隐藏光标、输入只还原光标不改变隐藏状态、恢复全部显示后复位）、分屏矩形并集覆盖判定与分屏铺满暂停/开关隔离、全屏暂停计时与全屏期间屏蔽所有隐藏操作（应急恢复除外）、暂停/禁用恢复、配置热切换、热键解析与格式化（含拒绝 Win 组合键）、精确定时到点计算（`MsUntilAutoHide`）、快捷切换循环隐藏（默认顺序 + 两种自定义顺序 + 自动隐藏态接入）、`IdleInput=buttons` 鼠标消息过滤、设置窗口按工作区的自适应 DPI 与副屏负坐标居中、默认配置（含默认触发快捷键 Ctrl+Alt+X、默认鼠标触发键不使用、默认目标为两者、默认循环顺序、光标隐藏默认开启）、配置读写往返 / 旧 MouseX2 迁移 / 删除 Trigger 行 / 非法值回退（使用临时 APPDATA 目录，不触碰真实配置）、版本号比较与 GitHub Release JSON 解析等。
 - `build.ps1` 会在编译与单测通过后检查是否有运行中的 DeskHider，若 `dist\DeskHider.exe` 被占用会提示先执行 `DeskHider.exe --exit` 再重试，不会静默失败。
 - 手工集成验证（已在 Windows 10 22H2 build 19045 x64 上实测通过，显示器 150% 缩放）：`--toggle-icons` / `--toggle-taskbar` / `--toggle-full` / `--restore` / `--exit` 的图标与任务栏可见性变化；1–2 秒空闲自动隐藏（临时打点日志确认在最后一次真实输入后整点触发，定时误差 < 30 ms）；注入的鼠标移动不会唤醒（免疫伪输入）；空闲自动隐藏时光标隐藏——`GetIconInfo` 核对光标由 32×32 彩色箭头变为无彩色掩码的空白光标，`--restore` 与 `--exit` 后恢复 32×32 彩色箭头；`autohide` 模式下系统自动隐藏生效并在恢复后还原；设置窗口截图核对：150% 缩放下布局按 DPI 等比放大、微软雅黑 UI 字体清晰、控件为 Common Controls v6 主题样式、文字无截断，“无操作时间”显示为 `1 分 0 秒`、循环顺序默认读数为 `0,2,1,3`（图标、全部隐藏、任务栏、全部显示），控件数量为 3 热键 / 6 下拉框 / 2 编辑框 / 12 按钮；退出后图标、任务栏与光标均恢复、进程退出。
 - 内存实测（Windows 10 19045，与改版前对比）：改版前空闲工作集 14,320 KB / 私有 2,392 KB；启用清单 + 主题控件 + 新设置窗口后空闲工作集 9,476 KB / 私有 2,256 KB / 句柄 132（不升反降）；打开设置窗口时工作集约 13,980 KB / 私有 3,060 KB（临时 +4.5 MB 工作集 / +0.8 MB 私有，主要是窗口控件与主题绘制资源），关闭后大部分保留在进程堆中。
