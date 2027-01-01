@@ -668,7 +668,6 @@ bool App::CheckForUpdates(HWND dialog) {
     if (dialog && IsWindow(dialog)) updateDialog_ = dialog;
     if (updateChecking_) return true;
     updateChecking_ = true;
-    if (trayAdded_) NotifyBalloon(L"DeskHider", L"正在检查更新...");
     const HWND hwnd = hwnd_;
     // 单次后台请求，不阻塞消息循环和输入钩子；结果通过窗口消息回到 UI 线程
     try {
@@ -689,7 +688,6 @@ bool App::CheckForUpdates(HWND dialog) {
         updateChecking_ = false;
         if (updateDialog_ == dialog) updateDialog_ = nullptr;
         logger::Error(L"Failed to start update check thread");
-        if (trayAdded_) NotifyBalloon(L"DeskHider", L"无法启动检查更新。");
         return false;
     }
     return true;
