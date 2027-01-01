@@ -29,7 +29,7 @@ add_executable(DeskHider WIN32
 target_include_directories(DeskHider PRIVATE src)
 target_compile_definitions(DeskHider PRIVATE ${COMMON_DEFS})
 target_compile_options(DeskHider PRIVATE ${COMMON_OPTIONS})
-target_link_libraries(DeskHider PRIVATE user32 shell32 advapi32 gdi32 comctl32 shcore dwmapi)
+target_link_libraries(DeskHider PRIVATE user32 shell32 advapi32 gdi32 comctl32 shcore dwmapi wtsapi32)
 if(MSVC)
   # 清单由 resource.rc 嵌入（Common Controls v6 + Per-Monitor V2 DPI），禁用链接器自动生成
   target_link_options(DeskHider PRIVATE /MANIFEST:NO)

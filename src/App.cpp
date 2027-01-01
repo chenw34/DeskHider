@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <strsafe.h>
+#include <wtsapi32.h>
 
 #include <iterator>
 #include <string>
@@ -91,6 +92,7 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
                             nullptr, hInst_, this);
     if (!hwnd_) return false;
 
+    WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION);
     hooks::Install(hwnd_);
     hooks::SetMouseTrigger(cfg_.mouseTrigger);
     guardFailed_ = !shell::InstallTaskbarGuard();
@@ -213,6 +215,22 @@ LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_HOTKEY:
             OnHotkey(static_cast<int>(wp));
             return 0;
+        case WM_WTSSESSION_CHANGE:
+            switch (wp) {
+                case WTS_SESSION_LOCK:
+                case WTS_CONSOLE_DISCONNECT:
+                case WTS_REMOTE_DISCONNECT:
+                    SetSessionSuspended(true);
+                    break;
+                case WTS_SESSION_UNLOCK:
+                case WTS_CONSOLE_CONNECT:
+                case WTS_REMOTE_CONNECT:
+                    SetSessionSuspended(false);
+                    break;
+                default:
+                    break;
+            }
+            return 0;
         case WM_QUERYENDSESSION:
             RestoreForSessionEnd();
             return TRUE;
@@ -262,6 +280,19 @@ void App::RefreshProtectionState() {
     const shell::ShellCoverage coverage = shell::QueryShellCoverage(hwnd_);
     fullscreenActive_ = coverage.fullscreenOrMaximized;
     screenCoveredActive_ = coverage.screenCovered;
+}
+
+void App::SetSessionSuspended(bool suspended) {
+    if (sessionSuspended_ == suspended) return;
+    sessionSuspended_ = suspended;
+    const uint64_t now = GetTickCount64();
+    if (suspended) {
+        pausedBeforeSession_ = core_.Paused();
+        core_.SetPaused(now, true);
+    } else {
+        core_.SetPaused(now, pausedBeforeSession_);
+    }
+    AfterStateChange();
 }
 
 void App::PrepareAction() {
@@ -615,6 +646,7 @@ void App::Cleanup() {
     cleaned_ = true;
 
     KillTimer(hwnd_, kTimerId);
+    WTSUnRegisterSessionNotification(hwnd_);
     UnregisterHotkeys();
     hooks::Uninstall();
 
