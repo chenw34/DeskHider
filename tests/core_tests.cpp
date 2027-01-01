@@ -1,0 +1,636 @@
+// DeskHider 核心逻辑单元测试（纯逻辑，不依赖真实桌面）
+#include <cstdio>
+
+#include "../src/Config.h"
+#include "../src/Core.h"
+
+static int g_fail = 0;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);      \
+            ++g_fail;                                                        \
+        }                                                                    \
+    } while (0)
+
+static CoreConfig MakeCfg(uint64_t idleMs = 60000) {
+    CoreConfig c;
+    c.idleMs = idleMs;
+    return c;
+}
+
+static void TestIdleTimeoutAutoHide() {
+    Core c(0, MakeCfg());
+    c.Advance(1000, 0, false);
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    c.Advance(59999, 0, false);
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    c.Advance(60000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenAuto);
+    CHECK(c.Taskbar() == Comp::HiddenAuto);
+    CHECK(c.AnyHidden());
+}
+
+static void TestInputRestoresAuto() {
+    Core c(0, MakeCfg());
+    c.Advance(60000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenAuto);
+    c.Advance(60500, 60500, false);
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    CHECK(c.AutoRestoredWithin(60500, 450));
+    CHECK(c.AutoRestoredWithin(60950, 450));
+    CHECK(!c.AutoRestoredWithin(60951, 450));
+}
+
+static void TestNoRehideWithoutNewInput() {
+    Core c(0, MakeCfg());
+    c.Advance(60000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenAuto);
+    // 输入恢复后：按新基准重新计时
+    c.Advance(60500, 60500, false);
+    CHECK(c.Icons() == Comp::Visible);
+    c.Advance(70000, 60500, false);
+    CHECK(c.Icons() == Comp::Visible);
+    c.Advance(120499, 60500, false);
+    CHECK(c.Icons() == Comp::Visible);
+    c.Advance(120500, 60500, false);
+    CHECK(c.Icons() == Comp::HiddenAuto && c.Taskbar() == Comp::HiddenAuto);
+}
+
+static void TestSecondInputClearsWakeWindow() {
+    Core c(0, MakeCfg());
+    c.Advance(60000, 0, false);
+    c.Advance(60500, 60500, false);  // 唤醒
+    CHECK(c.AutoRestoredWithin(60500, 450));
+    c.Advance(60520, 60520, false);  // 新输入但未触发恢复
+    CHECK(!c.AutoRestoredWithin(60520, 450));
+}
+
+static void TestManualHidePersistsAcrossInput() {
+    Core c(0, MakeCfg());
+    c.ToggleIcons();
+    CHECK(c.Icons() == Comp::HiddenManual);
+    CHECK(c.Taskbar() == Comp::Visible);
+    c.Advance(1000, 1000, false);
+    CHECK(c.Icons() == Comp::HiddenManual);  // 输入不会恢复手动隐藏
+    c.ToggleIcons();
+    CHECK(c.Icons() == Comp::Visible);
+}
+
+static void TestToggleTaskbar() {
+    Core c(0, MakeCfg());
+    c.ToggleTaskbar();
+    CHECK(c.Taskbar() == Comp::HiddenManual && c.Icons() == Comp::Visible);
+    c.ToggleTaskbar();
+    CHECK(c.Taskbar() == Comp::Visible);
+}
+
+static void TestToggleAll() {
+    Core c(0, MakeCfg());
+    c.ToggleAll();
+    CHECK(c.Icons() == Comp::HiddenManual && c.Taskbar() == Comp::HiddenManual);
+    c.ToggleAll();
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    // 只要有一项隐藏，ToggleAll 就是“恢复全部”
+    c.ToggleIcons();
+    c.ToggleAll();
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+}
+
+static void TestManualAndAutoCoexist() {
+    Core c(0, MakeCfg());
+    c.ToggleIcons();  // 手动隐藏图标
+    c.Advance(60000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenManual);  // 手动隐藏不被自动隐藏覆盖
+    CHECK(c.Taskbar() == Comp::HiddenAuto);
+    c.Advance(60500, 60500, false);
+    CHECK(c.Icons() == Comp::HiddenManual);  // 输入只恢复自动隐藏的部分
+    CHECK(c.Taskbar() == Comp::Visible);
+}
+
+static void TestFullscreenSkipsAutoHide() {
+    // 全屏应用运行时：暂停空闲计时，退出全屏后重新计时 60 秒
+    Core c(0, MakeCfg());
+    c.Advance(60000, 0, true);  // 全屏：基准推进到 60000
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    c.Advance(60500, 0, false);  // 退出全屏，从头计时
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    c.Advance(119999, 0, false);
+    CHECK(c.Icons() == Comp::Visible);
+    c.Advance(120000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenAuto && c.Taskbar() == Comp::HiddenAuto);
+
+    // 关闭“全屏暂停”开关后，全屏下照常自动隐藏
+    CoreConfig noSkip = MakeCfg();
+    noSkip.skipFullscreen = false;
+    Core c2(0, noSkip);
+    c2.Advance(60000, 0, true);
+    CHECK(c2.Icons() == Comp::HiddenAuto);
+}
+
+static void TestFullscreenBlocksHideActions() {
+    Core c(0, MakeCfg());
+    c.Advance(100, 100, true);  // 有最大化 / 全屏应用
+    CHECK(c.MaximizedAppActive());
+    c.ToggleIcons();
+    CHECK(c.Icons() == Comp::Visible);
+    c.ToggleTaskbar();
+    CHECK(c.Taskbar() == Comp::Visible);
+    c.ToggleAll();
+    CHECK(!c.AnyHidden());
+    c.CycleHide();
+    CHECK(!c.AnyHidden());
+
+    // 退出全屏后恢复正常
+    c.Advance(200, 100, false);
+    CHECK(!c.MaximizedAppActive());
+    c.ToggleIcons();
+    CHECK(c.Icons() == Comp::HiddenManual && c.Taskbar() == Comp::Visible);
+
+    // 全屏期间已存在的隐藏状态：切换操作被暂停（不隐藏也不显示），应急恢复仍可用
+    c.Advance(300, 100, true);
+    c.ToggleIcons();  // 被阻止，不会恢复
+    CHECK(c.Icons() == Comp::HiddenManual);
+    c.ToggleAll();
+    CHECK(c.Icons() == Comp::HiddenManual);
+    c.RestoreAll();
+    CHECK(!c.AnyHidden());
+
+    // 关闭“全屏暂停”开关后，全屏下操作不受限制
+    CoreConfig noSkip = MakeCfg();
+    noSkip.skipFullscreen = false;
+    Core c2(0, noSkip);
+    c2.Advance(100, 100, true);
+    c2.ToggleIcons();
+    CHECK(c2.Icons() == Comp::HiddenManual);
+}
+
+static void TestPauseRestoresAutoAndFreezes() {
+    Core c(0, MakeCfg());
+    c.Advance(60000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenAuto);
+    c.SetPaused(60500, true);
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    CHECK(c.Paused());
+    c.Advance(200000, 100000, false);
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    // 继续：重置空闲基准，不会立刻隐藏
+    c.SetPaused(200000, false);
+    c.Advance(259999, 100000, false);
+    CHECK(c.Icons() == Comp::Visible);
+    c.Advance(260000, 100000, false);
+    CHECK(c.Icons() == Comp::HiddenAuto);
+}
+
+static void TestDisableRestoresAuto() {
+    Core c(0, MakeCfg());
+    c.Advance(60000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenAuto);
+    CoreConfig off = MakeCfg();
+    off.enabled = false;
+    c.SetConfig(60001, off);
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    CHECK(!c.Enabled());
+    c.Advance(200000, 0, false);
+    CHECK(c.Icons() == Comp::Visible);
+    // 重新启用：重置基准，不立刻隐藏
+    CoreConfig on = MakeCfg();
+    c.SetConfig(300000, on);
+    c.Advance(359999, 0, false);
+    CHECK(c.Icons() == Comp::Visible);
+    c.Advance(360000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenAuto);
+}
+
+static void TestConfigTurnsOffComponentRestoresAuto() {
+    Core c(0, MakeCfg());
+    c.Advance(60000, 0, false);
+    CoreConfig cfg = MakeCfg();
+    cfg.hideIconsOnIdle = false;
+    c.SetConfig(60001, cfg);
+    CHECK(c.Icons() == Comp::Visible);
+    CHECK(c.Taskbar() == Comp::HiddenAuto);
+    c.SetConfig(60002, MakeCfg());
+    c.Advance(60003, 60003, false);
+    CoreConfig noTb = MakeCfg();
+    noTb.hideTaskbarOnIdle = false;
+    c.SetConfig(60004, noTb);
+    c.Advance(120004, 60003, false);
+    CHECK(c.Icons() == Comp::HiddenAuto);
+    CHECK(c.Taskbar() == Comp::Visible);
+}
+
+static void TestHideOnlyOneOnIdle() {
+    CoreConfig cfg = MakeCfg();
+    cfg.hideIconsOnIdle = false;
+    Core c(0, cfg);
+    c.Advance(60000, 0, false);
+    CHECK(c.Icons() == Comp::Visible);
+    CHECK(c.Taskbar() == Comp::HiddenAuto);
+}
+
+static void TestRestoreAllClearsManual() {
+    Core c(0, MakeCfg());
+    c.ToggleAll();
+    CHECK(c.AnyHidden());
+    c.RestoreAll();
+    CHECK(!c.AnyHidden());
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+}
+
+static void TestHotkeyParse() {
+    HotkeySpec hk;
+    CHECK(ParseHotkey(L"Ctrl+Alt+D", hk));
+    CHECK(hk.mods == (MOD_CONTROL | MOD_ALT) && hk.vk == 'D');
+    CHECK(FormatHotkey(hk) == L"Ctrl+Alt+D");
+
+    CHECK(ParseHotkey(L"  ctrl + shift + f5 ", hk));
+    CHECK(hk.mods == (MOD_CONTROL | MOD_SHIFT) && hk.vk == VK_F5);
+    CHECK(FormatHotkey(hk) == L"Ctrl+Shift+F5");
+
+    CHECK(!ParseHotkey(L"Ctrl+Alt+Win+X", hk));  // msctls_hotkey32 不支持 Win 键，解析阶段拒绝
+
+    CHECK(ParseHotkey(L"Ctrl+Alt+1", hk));
+    CHECK(hk.vk == '1');
+
+    CHECK(ParseHotkey(L"", hk));
+    CHECK(hk.Empty() && hk.mods == 0);
+
+    CHECK(ParseHotkey(L"Ctrl+Alt+Shift+`", hk));
+    CHECK(hk.vk == VK_OEM_3);
+
+    CHECK(!ParseHotkey(L"D", hk));             // 无修饰键
+    CHECK(!ParseHotkey(L"Shift+D", hk));       // 仅 Shift 不足以做全局热键
+    CHECK(!ParseHotkey(L"Ctrl+Alt+Nope", hk));
+    CHECK(!ParseHotkey(L"Ctrl+Alt+", hk));
+    CHECK(!ParseHotkey(L"Meta+Alt+D", hk));
+    CHECK(!ParseHotkey(L"Ctrl+Alt+F25", hk));
+
+    HotkeySpec hk2{MOD_CONTROL | MOD_ALT | MOD_SHIFT, 'D'};
+    CHECK(FormatHotkey(hk2) == L"Ctrl+Alt+Shift+D");
+    CHECK(FormatHotkey(HotkeySpec{}) == L"");
+}
+
+static void TestMsUntilAutoHide() {
+    Core c(0, MakeCfg());
+    CHECK(c.MsUntilAutoHide(0) == 60000);
+    CHECK(c.MsUntilAutoHide(59999) == 1);
+    CHECK(c.MsUntilAutoHide(60000) == 0);
+    c.Advance(60000, 0, false);  // 触发自动隐藏后解除武装
+    CHECK(c.Icons() == Comp::HiddenAuto);
+    CHECK(c.MsUntilAutoHide(60000) == UINT64_MAX);
+    c.Advance(60500, 60500, false);  // 输入唤醒并重新武装
+    CHECK(c.MsUntilAutoHide(60500) == 60000);
+    CHECK(c.MsUntilAutoHide(90000) == 30500);
+    c.SetPaused(90000, true);
+    CHECK(c.MsUntilAutoHide(90000) == UINT64_MAX);
+    c.SetPaused(90000, false);
+    CHECK(c.MsUntilAutoHide(90000) == 60000);
+
+    // 全屏期间暂停计时：基准已推进到当前时刻，退出全屏后从头计时
+    Core c2(0, MakeCfg());
+    c2.Advance(60000, 0, true);
+    CHECK(c2.Icons() == Comp::Visible);
+    CHECK(c2.MsUntilAutoHide(60000) == 60000);
+
+    // 没有任何可自动隐藏的组件 → 不再计算到点时间
+    CoreConfig noneCfg = MakeCfg();
+    noneCfg.hideIconsOnIdle = false;
+    noneCfg.hideTaskbarOnIdle = false;
+    Core c3(0, noneCfg);
+    CHECK(c3.MsUntilAutoHide(0) == UINT64_MAX);
+
+    // 两个组件都被手动隐藏 → 无需定时
+    Core c4(0, MakeCfg());
+    c4.ToggleAll();
+    CHECK(c4.MsUntilAutoHide(0) == UINT64_MAX);
+
+    // 关闭总开关
+    CoreConfig off = MakeCfg();
+    off.enabled = false;
+    Core c5(0, off);
+    CHECK(c5.MsUntilAutoHide(0) == UINT64_MAX);
+}
+
+static void TestCycleHide() {
+    Core c(0, MakeCfg());
+    // 默认顺序 图标 → 全部隐藏 → 任务栏 → 全部显示
+    // 全部显示 → 仅图标隐藏
+    c.CycleHide();
+    CHECK(c.Icons() == Comp::HiddenManual && c.Taskbar() == Comp::Visible);
+    // 仅图标隐藏 → 全部隐藏（再隐藏任务栏）
+    c.CycleHide();
+    CHECK(c.Icons() == Comp::HiddenManual && c.Taskbar() == Comp::HiddenManual);
+    // 全部隐藏 → 仅任务栏隐藏（图标恢复）
+    c.CycleHide();
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::HiddenManual);
+    // 仅任务栏隐藏 → 全部显示
+    c.CycleHide();
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    // 回到起点，继续循环
+    c.CycleHide();
+    CHECK(c.Icons() == Comp::HiddenManual && c.Taskbar() == Comp::Visible);
+
+    // 从自动隐藏状态进入循环时按当前可见性推进
+    Core c2(0, MakeCfg());
+    c2.Advance(60000, 0, false);
+    CHECK(c2.Icons() == Comp::HiddenAuto && c2.Taskbar() == Comp::HiddenAuto);
+    c2.CycleHide();  // 全部隐藏（Both，idx1）→ 下一步 Taskbar：仅隐藏任务栏（图标显示）
+    CHECK(c2.Icons() == Comp::Visible && c2.Taskbar() == Comp::HiddenManual);
+
+    // 手动隐藏的循环结果不受输入影响
+    Core c3(0, MakeCfg());
+    c3.CycleHide();  // 仅图标隐藏（手动）
+    c3.Advance(1000, 1000, false);
+    CHECK(c3.Icons() == Comp::HiddenManual && c3.Taskbar() == Comp::Visible);
+}
+
+static void TestCycleHideCustomOrder() {
+    // 自定义顺序 1：全部隐藏 → 全部显示 → 仅图标 → 仅任务栏（循环）
+    CoreConfig cfg = MakeCfg();
+    cfg.cycleOrder = {CycleStep::Both, CycleStep::Show, CycleStep::Icons, CycleStep::Taskbar};
+    Core c(0, cfg);
+    c.CycleHide();  // 当前 Show(idx1) → 下一步 Icons：仅隐藏图标
+    CHECK(c.Icons() == Comp::HiddenManual && c.Taskbar() == Comp::Visible);
+    c.CycleHide();  // Icons(idx2) → 下一步 Taskbar：仅隐藏任务栏
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::HiddenManual);
+    c.CycleHide();  // Taskbar(idx3) → 下一步 Both：全部隐藏
+    CHECK(c.Icons() == Comp::HiddenManual && c.Taskbar() == Comp::HiddenManual);
+    c.CycleHide();  // Both(idx0) → 下一步 Show：全部显示
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+
+    // 自定义顺序 2（反向）：全部显示 → 全部隐藏 → 仅任务栏 → 仅图标
+    CoreConfig rev = MakeCfg();
+    rev.cycleOrder = {CycleStep::Show, CycleStep::Both, CycleStep::Taskbar, CycleStep::Icons};
+    Core c2(0, rev);
+    c2.CycleHide();  // Show(idx0) → Both：全部隐藏
+    CHECK(c2.Icons() == Comp::HiddenManual && c2.Taskbar() == Comp::HiddenManual);
+    c2.CycleHide();  // Both(idx1) → Taskbar：仅任务栏隐藏
+    CHECK(c2.Icons() == Comp::Visible && c2.Taskbar() == Comp::HiddenManual);
+    c2.CycleHide();  // Taskbar(idx2) → Icons：仅图标隐藏
+    CHECK(c2.Icons() == Comp::HiddenManual && c2.Taskbar() == Comp::Visible);
+    c2.CycleHide();  // Icons(idx3) → Show：全部显示
+    CHECK(c2.Icons() == Comp::Visible && c2.Taskbar() == Comp::Visible);
+
+    // 从自动隐藏状态出发同样按配置顺序推进
+    CoreConfig cfg3 = MakeCfg();
+    cfg3.cycleOrder = {CycleStep::Both, CycleStep::Show, CycleStep::Icons, CycleStep::Taskbar};
+    Core c3(0, cfg3);
+    c3.Advance(60000, 0, false);  // 自动隐藏：图标+任务栏都隐藏（对应 Both 步骤）
+    c3.CycleHide();               // Both(idx0) → 下一步 Show：全部显示
+    CHECK(c3.Icons() == Comp::Visible && c3.Taskbar() == Comp::Visible);
+}
+
+static void TestCursorHidden() {
+    // 自动隐藏：隐藏桌面时隐藏光标，任意真实输入先恢复光标并恢复正常显示
+    Core c(0, MakeCfg());
+    CHECK(!c.CursorHidden());
+    c.Advance(60000, 0, false);
+    CHECK(c.Icons() == Comp::HiddenAuto && c.Taskbar() == Comp::HiddenAuto);
+    CHECK(c.CursorHidden());
+    c.Advance(61000, 61000, false);
+    CHECK(c.Icons() == Comp::Visible && c.Taskbar() == Comp::Visible);
+    CHECK(!c.CursorHidden());
+
+    // 手动隐藏：同样隐藏光标；输入只恢复光标，手动隐藏保持，直到再次手动切换
+    Core m(0, MakeCfg());
+    m.ToggleAll();
+    CHECK(m.Icons() == Comp::HiddenManual && m.Taskbar() == Comp::HiddenManual);
+    CHECK(m.CursorHidden());
+    m.Advance(1000, 1000, false);
+    CHECK(!m.CursorHidden());
+    CHECK(m.Icons() == Comp::HiddenManual && m.Taskbar() == Comp::HiddenManual);
+    CHECK(m.MsUntilAutoHide(1000) == 60000);  // 桌面保持隐藏，到期后再次隐藏光标
+    m.Advance(60999, 1000, false);
+    CHECK(!m.CursorHidden());
+    m.Advance(61000, 1000, false);  // 空闲到期：再次隐藏光标，手动隐藏保持
+    CHECK(m.CursorHidden());
+    CHECK(m.Icons() == Comp::HiddenManual && m.Taskbar() == Comp::HiddenManual);
+    CHECK(m.MsUntilAutoHide(61000) == UINT64_MAX);
+    m.Advance(61500, 61500, false);  // 新输入再唤醒光标
+    CHECK(!m.CursorHidden());
+    CHECK(m.Icons() == Comp::HiddenManual && m.Taskbar() == Comp::HiddenManual);
+    m.Advance(121500, 61500, false);
+    CHECK(m.CursorHidden());
+    m.ToggleAll();  // 再次手动切换恢复全部显示
+    CHECK(!m.AnyHidden() && !m.CursorHidden());
+
+    // 前台全屏时不会把唤出的光标再次隐藏；关闭光标开关或总开关也不重藏
+    Core fsRe(0, MakeCfg());
+    fsRe.ToggleAll();
+    fsRe.Advance(1000, 1000, false);
+    CHECK(!fsRe.CursorHidden());
+    fsRe.Advance(61000, 1000, true);
+    CHECK(!fsRe.CursorHidden());
+    CoreConfig noCur = MakeCfg();
+    noCur.hideCursor = false;
+    fsRe.SetConfig(61000, noCur);
+    fsRe.Advance(200000, 1000, false);
+    CHECK(!fsRe.CursorHidden());
+    CoreConfig offRe = MakeCfg();
+    offRe.enabled = false;
+    Core disRe(0, MakeCfg());
+    disRe.ToggleAll();
+    disRe.Advance(1000, 1000, false);
+    disRe.SetConfig(1000, offRe);
+    disRe.Advance(200000, 1000, false);
+    CHECK(disRe.Icons() == Comp::HiddenManual && !disRe.CursorHidden());
+
+    // 仅手动隐藏图标：隐藏光标；输入恢复光标但图标仍隐藏；随后空闲自动隐藏任务栏时光标再次隐藏
+    Core one(0, MakeCfg());
+    one.ToggleIcons();
+    CHECK(one.CursorHidden());
+    one.Advance(1000, 1000, false);
+    CHECK(one.Icons() == Comp::HiddenManual && !one.CursorHidden());
+    one.Advance(61000, 1000, false);
+    CHECK(one.Icons() == Comp::HiddenManual && one.Taskbar() == Comp::HiddenAuto);
+    CHECK(one.CursorHidden());
+    one.Advance(62000, 62000, false);
+    CHECK(one.Icons() == Comp::HiddenManual && one.Taskbar() == Comp::Visible);
+    CHECK(!one.CursorHidden());
+    one.ToggleIcons();
+    CHECK(!one.AnyHidden() && !one.CursorHidden());
+
+    // 循环隐藏：进入隐藏步骤时隐藏光标，隐藏状态之间切换不反复隐藏，回到全部显示时复位
+    Core cyc(0, MakeCfg());
+    cyc.CycleHide();  // 仅隐藏图标
+    CHECK(cyc.CursorHidden());
+    cyc.Advance(1000, 1000, false);
+    CHECK(cyc.Icons() == Comp::HiddenManual && !cyc.CursorHidden());
+    cyc.CycleHide();  // 全部隐藏
+    CHECK(cyc.Icons() == Comp::HiddenManual && cyc.Taskbar() == Comp::HiddenManual);
+    CHECK(!cyc.CursorHidden());
+    cyc.CycleHide();  // 仅隐藏任务栏
+    cyc.CycleHide();  // 全部显示
+    CHECK(!cyc.AnyHidden() && !cyc.CursorHidden());
+
+    // 应急恢复 RestoreAll 立即恢复光标
+    Core r(0, MakeCfg());
+    r.ToggleAll();
+    CHECK(r.CursorHidden());
+    r.RestoreAll();
+    CHECK(!r.CursorHidden());
+
+    // 手动隐藏任务栏同样隐藏光标
+    Core t(0, MakeCfg());
+    t.ToggleTaskbar();
+    CHECK(t.CursorHidden());
+    t.ToggleTaskbar();
+    CHECK(!t.CursorHidden());
+
+    // 全屏中被阻止的切换不会隐藏光标
+    Core fs(0, MakeCfg());
+    fs.Advance(1000, 0, true);
+    fs.ToggleIcons();
+    CHECK(!fs.AnyHidden() && !fs.CursorHidden());
+
+    // 自动隐藏期间关闭自动隐藏开关：恢复显示并还原光标
+    Core dis(0, MakeCfg());
+    dis.Advance(60000, 0, false);
+    CHECK(dis.CursorHidden());
+    CoreConfig off = MakeCfg();
+    off.enabled = false;
+    dis.SetConfig(60000, off);
+    CHECK(!dis.AnyHidden() && !dis.CursorHidden());
+}
+
+static void TestDefaultConfig() {
+    AppConfig cfg = DefaultConfig();
+    CHECK(cfg.core.enabled && cfg.core.idleMs == 60000);
+    CHECK(cfg.core.hideIconsOnIdle && cfg.core.hideTaskbarOnIdle && cfg.core.skipFullscreen);
+    CHECK(cfg.core.hideCursor);
+    CHECK(cfg.taskbarMode == TaskbarMode::Full);
+    CHECK(cfg.toggleTarget == ToggleTarget::Both);
+    CHECK(cfg.mouseTrigger == MouseTrigger::None);
+    CHECK(FormatHotkey(cfg.hkTrigger) == L"Ctrl+Alt+X");
+    const std::array<CycleStep, 4> defOrder{CycleStep::Icons, CycleStep::Both, CycleStep::Taskbar, CycleStep::Show};
+    CHECK(cfg.core.cycleOrder == defOrder);
+    CHECK(FormatHotkey(cfg.hkToggleAll) == L"Ctrl+Alt+D");
+    CHECK(FormatHotkey(cfg.hkToggleIcons) == L"Ctrl+Alt+I");
+    CHECK(FormatHotkey(cfg.hkToggleTaskbar) == L"Ctrl+Alt+T");
+}
+
+static std::wstring ReadIniRaw(const std::wstring& path, const wchar_t* section, const wchar_t* key) {
+    wchar_t buf[256] = {};
+    GetPrivateProfileStringW(section, key, L"__missing__", buf, static_cast<DWORD>(std::size(buf)), path.c_str());
+    return buf;
+}
+
+static void WriteIniRaw(const std::wstring& path, const wchar_t* section, const wchar_t* key, const wchar_t* value) {
+    WritePrivateProfileStringW(section, key, value, path.c_str());
+}
+
+static void TestConfigIo() {
+    // 用临时 APPDATA 隔离读写，避免碰用户真实配置
+    wchar_t oldAppData[MAX_PATH] = {};
+    const DWORD oldLen = GetEnvironmentVariableW(L"APPDATA", oldAppData, MAX_PATH);
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + L"deskhider_test_" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(dir.c_str(), nullptr);
+    SetEnvironmentVariableW(L"APPDATA", dir.c_str());
+    const std::wstring path = dir + L"\\DeskHider\\config.ini";
+
+    // 1) 往返：SaveConfig 后 LoadConfig 得到同一配置
+    AppConfig cfg = DefaultConfig();
+    cfg.core.enabled = false;
+    cfg.core.idleMs = 15000;
+    cfg.core.hideTaskbarOnIdle = false;
+    cfg.core.skipFullscreen = false;
+    cfg.core.hideCursor = false;
+    cfg.taskbarMode = TaskbarMode::AutoHide;
+    cfg.toggleTarget = ToggleTarget::Cycle;
+    cfg.mouseTrigger = MouseTrigger::Back;
+    const std::array<CycleStep, 4> order{CycleStep::Taskbar, CycleStep::Show, CycleStep::Icons, CycleStep::Both};
+    cfg.core.cycleOrder = order;
+    ParseHotkey(L"Ctrl+Shift+Q", cfg.hkTrigger);
+    CHECK(SaveConfig(cfg));
+    AppConfig loaded;
+    LoadConfig(loaded);
+    CHECK(!loaded.core.enabled && loaded.core.idleMs == 15000);
+    CHECK(!loaded.core.hideTaskbarOnIdle && !loaded.core.skipFullscreen && !loaded.core.hideCursor);
+    CHECK(loaded.taskbarMode == TaskbarMode::AutoHide);
+    CHECK(loaded.toggleTarget == ToggleTarget::Cycle);
+    CHECK(loaded.mouseTrigger == MouseTrigger::Back);
+    CHECK(loaded.core.cycleOrder == order);
+    CHECK(loaded.hkTrigger == cfg.hkTrigger);
+
+    // 2) 旧配置迁移：MouseX2* 存在且无新键，开启 X2 时迁移为 Trigger=Ctrl+Alt+X / TriggerMouse=x2，
+    //    保存后旧键被删除
+    DeleteFileW(path.c_str());
+    WriteIniRaw(path, L"General", L"MouseX2", L"1");
+    WriteIniRaw(path, L"General", L"MouseX2Target", L"both");
+    WriteIniRaw(path, L"General", L"MouseX2CycleOrder", L"icons,both,taskbar,show");
+    LoadConfig(loaded);
+    CHECK(loaded.mouseTrigger == MouseTrigger::Forward);
+    CHECK(FormatHotkey(loaded.hkTrigger) == L"Ctrl+Alt+X");
+    CHECK(ReadIniRaw(path, L"General", L"MouseX2") == L"__missing__");
+    CHECK(ReadIniRaw(path, L"General", L"TriggerMouse") == L"x2");
+    CHECK(ReadIniRaw(path, L"Hotkeys", L"Trigger") == L"Ctrl+Alt+X");
+
+    // 3) 旧配置关闭过 X2：迁移后不启用鼠标触发，触发快捷键保持未绑定
+    DeleteFileW(path.c_str());
+    WriteIniRaw(path, L"General", L"MouseX2", L"0");
+    WriteIniRaw(path, L"General", L"MouseX2Target", L"both");
+    LoadConfig(loaded);
+    CHECK(loaded.mouseTrigger == MouseTrigger::None);
+    CHECK(loaded.hkTrigger.Empty());
+
+    // 4) 新配置删掉 Trigger 行：按未绑定处理，不回退默认值
+    WriteIniRaw(path, L"General", L"TriggerTarget", L"both");
+    WriteIniRaw(path, L"General", L"TriggerMouse", L"off");
+    WriteIniRaw(path, L"Hotkeys", L"Trigger", nullptr);  // 删除整行
+    WriteIniRaw(path, L"Hotkeys", L"ToggleAll", L"Ctrl+Alt+D");
+    LoadConfig(loaded);
+    CHECK(loaded.hkTrigger.Empty());
+    CHECK(FormatHotkey(loaded.hkToggleAll) == L"Ctrl+Alt+D");
+
+    // 5) 非法值：Trigger 非法回退默认，TriggerMouse 非法回退不使用，Win 组合键不再接受
+    WriteIniRaw(path, L"General", L"TriggerMouse", L"side9");
+    WriteIniRaw(path, L"Hotkeys", L"Trigger", L"Ctrl+Alt+Nope");
+    LoadConfig(loaded);
+    CHECK(loaded.mouseTrigger == MouseTrigger::None);
+    CHECK(FormatHotkey(loaded.hkTrigger) == L"Ctrl+Alt+X");
+    WriteIniRaw(path, L"Hotkeys", L"Trigger", L"Ctrl+Alt+Win+X");
+    LoadConfig(loaded);
+    CHECK(FormatHotkey(loaded.hkTrigger) == L"Ctrl+Alt+X");
+
+    // 还原环境并清理临时配置
+    if (oldLen > 0 && oldLen < MAX_PATH) SetEnvironmentVariableW(L"APPDATA", oldAppData);
+    DeleteFileW(path.c_str());
+    RemoveDirectoryW((dir + L"\\DeskHider").c_str());
+    RemoveDirectoryW(dir.c_str());
+}
+
+int main() {
+    TestIdleTimeoutAutoHide();
+    TestInputRestoresAuto();
+    TestNoRehideWithoutNewInput();
+    TestSecondInputClearsWakeWindow();
+    TestManualHidePersistsAcrossInput();
+    TestToggleTaskbar();
+    TestToggleAll();
+    TestManualAndAutoCoexist();
+    TestFullscreenSkipsAutoHide();
+    TestFullscreenBlocksHideActions();
+    TestPauseRestoresAutoAndFreezes();
+    TestDisableRestoresAuto();
+    TestConfigTurnsOffComponentRestoresAuto();
+    TestHideOnlyOneOnIdle();
+    TestRestoreAllClearsManual();
+    TestHotkeyParse();
+    TestMsUntilAutoHide();
+    TestCycleHide();
+    TestCycleHideCustomOrder();
+    TestCursorHidden();
+    TestDefaultConfig();
+    TestConfigIo();
+
+    if (g_fail == 0) {
+        std::printf("core_tests: ALL PASSED\n");
+        return 0;
+    }
+    std::printf("core_tests: %d FAILED\n", g_fail);
+    return 1;
+}

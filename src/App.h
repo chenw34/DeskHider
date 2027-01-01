@@ -1,0 +1,81 @@
+#pragma once
+
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+#include "Config.h"
+#include "Core.h"
+
+inline constexpr wchar_t kMainWindowClass[] = L"DeskHider.MainWindow";
+
+// 命令行指令（同时用于第二实例通过 WM_APP_CLI 转发给已运行的实例）
+enum CliAction : int {
+    kCliNone = 0,
+    kCliRestore,
+    kCliToggleIcons,
+    kCliToggleTaskbar,
+    kCliToggleFull,
+    kCliSettings,
+    kCliExit,
+};
+
+class App {
+public:
+    bool Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray);
+    int Run();
+    void RequestCliAction(int action);  // 启动后转发给主窗口（例如 --settings）
+
+private:
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    LRESULT OnMessage(UINT msg, WPARAM wp, LPARAM lp);
+
+    // 托盘
+    bool CreateTrayIcon();
+    void RemoveTrayIcon();
+    void UpdateTray();
+    std::wstring BuildTooltip() const;
+    void ShowTrayMenu();
+    void HandleMenuCommand(UINT cmd);
+    void NotifyBalloon(const wchar_t* title, const wchar_t* text);
+
+    // 事件
+    void OnTick();
+    void ScheduleNextTick();
+    void OnHotkey(int id);
+    void OnMouseTrigger(bool woke);
+    void ApplyTriggerAction();
+    void RefreshFullscreenState();  // 重新枚举全屏 / 最大化应用窗口并更新缓存
+    void PrepareAction();           // 用户主动操作前：刷新全屏状态并推进输入
+    void ProcessPendingInput(uint64_t now);
+    void AfterStateChange();
+
+    // 动作
+    void SyncShell();
+    void SyncHooksState();
+    void OpenSettings();
+    void OpenConfigFile();
+    void RegisterHotkeys();
+    void UnregisterHotkeys();
+    void RestoreForSessionEnd();
+    void Cleanup();
+
+    HINSTANCE hInst_ = nullptr;
+    HWND hwnd_ = nullptr;
+    HICON icon_ = nullptr;
+    AppConfig cfg_;
+    Core core_{0};
+    UINT origAbsState_ = ABS_ALWAYSONTOP;  // 启动时系统原本的任务栏自动隐藏状态
+    int appliedTaskbar_ = 0;                   // 0=Visible 1=FullHidden 2=AutoHidden
+    UINT taskbarCreatedMsg_ = 0;
+    bool noTray_ = false;
+    bool trayAdded_ = false;
+    bool cleaned_ = false;
+    bool settingsOpen_ = false;
+    bool guardFailed_ = false;
+    bool fullscreenActive_ = false;  // 全屏 / 最大化应用检测缓存：巡检与用户操作前刷新，输入唤醒路径复用
+    std::wstring lastTip_;
+    std::vector<std::wstring> failedHotkeys_;
+    bool emergencyHotkeyOk_ = true;
+};

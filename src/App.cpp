@@ -1,0 +1,623 @@
+#include "App.h"
+
+#include <commctrl.h>
+#include <shellapi.h>
+#include <strsafe.h>
+
+#include <iterator>
+#include <string>
+
+#include "Hooks.h"
+#include "SettingsDialog.h"
+#include "Shell.h"
+
+namespace {
+
+constexpr UINT_PTR kTimerId = 1;
+constexpr UINT kTrayIconId = 1;
+constexpr int kTrayIconRes = 101;
+constexpr UINT kHousekeepingMs = 500;  // 常规巡检间隔；到点时按剩余毫秒精确触发，不靠轮询凑秒
+
+enum MenuId : UINT {
+    IDM_ENABLED = 1001,
+    IDM_PAUSE = 1002,
+    IDM_TOGGLE_ICONS = 1010,
+    IDM_TOGGLE_TASKBAR = 1011,
+    IDM_TOGGLE_ALL = 1012,
+    IDM_SETTINGS = 1020,
+    IDM_AUTOSTART = 1021,
+    IDM_OPEN_CONFIG = 1022,
+    IDM_EXIT = 1030,
+};
+
+enum HotkeyId : int {
+    HK_ALL = 1,
+    HK_ICONS = 2,
+    HK_TASKBAR = 3,
+    HK_TRIGGER = 4,  // 快捷切换：按配置的触发快捷键执行 ToggleTarget 动作
+    HK_EMERGENCY = 9,
+};
+
+// 任务栏实际应用状态
+enum AppliedTaskbar : int {
+    kTbVisible = 0,
+    kTbFullHidden = 1,
+    kTbAutoHidden = 2,
+};
+
+std::wstring JoinHotkeys(const std::vector<std::wstring>& items) {
+    std::wstring s;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i) s += L"、";
+        s += items[i];
+    }
+    return s;
+}
+
+}  // namespace
+
+bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
+    hInst_ = hInst;
+    cfg_ = cfg;
+    noTray_ = noTray || cfg.noTray;
+
+    const uint64_t now = GetTickCount64();
+    core_ = Core(now, cfg_.core);
+    origAbsState_ = shell::QueryTaskbarAutoState();
+    taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
+
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES | ICC_HOTKEY_CLASS};
+    InitCommonControlsEx(&icc);
+
+    icon_ = static_cast<HICON>(LoadImageW(hInst_, MAKEINTRESOURCEW(kTrayIconRes), IMAGE_ICON,
+                                         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                         LR_DEFAULTCOLOR));
+    if (!icon_) icon_ = LoadIconW(nullptr, IDI_APPLICATION);
+
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst_;
+    wc.hIcon = icon_;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kMainWindowClass;
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+
+    hwnd_ = CreateWindowExW(0, kMainWindowClass, L"DeskHider", WS_OVERLAPPEDWINDOW, 0, 0, 0, 0, nullptr,
+                            nullptr, hInst_, this);
+    if (!hwnd_) return false;
+
+    hooks::Install(hwnd_);
+    hooks::SetMouseTrigger(cfg_.mouseTrigger);
+    guardFailed_ = !shell::InstallTaskbarGuard();
+    RefreshFullscreenState();
+    ProcessPendingInput(now);
+
+    RegisterHotkeys();
+    if (!noTray_) trayAdded_ = CreateTrayIcon();
+
+    SyncShell();
+    UpdateTray();
+    ScheduleNextTick();
+
+    if (!noTray_) {
+        if (!failedHotkeys_.empty()) {
+            const std::wstring text =
+                L"以下快捷键注册失败（可能被其他程序占用）：\n" + JoinHotkeys(failedHotkeys_) +
+                L"\n可在托盘菜单“设置”中修改。";
+            NotifyBalloon(L"DeskHider", text.c_str());
+        } else if (!emergencyHotkeyOk_) {
+            NotifyBalloon(L"DeskHider",
+                          L"应急恢复键 Ctrl+Alt+Shift+D 注册失败，可能被其他程序占用，请留意。");
+        } else if (guardFailed_) {
+            NotifyBalloon(L"DeskHider", L"任务栏守护钩子安装失败，任务栏隐藏后可能被系统弹回。");
+        }
+    }
+    return true;
+}
+
+int App::Run() {
+    MSG msg;
+    while (true) {
+        const BOOL r = GetMessageW(&msg, nullptr, 0, 0);
+        if (r == 0) return static_cast<int>(msg.wParam);
+        if (r < 0) return 1;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+void App::RequestCliAction(int action) {
+    if (hwnd_) PostMessageW(hwnd_, WM_APP_CLI, static_cast<WPARAM>(action), 0);
+}
+
+LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    App* self = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        self = static_cast<App*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        if (self) self->hwnd_ = hwnd;
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    if (self) return self->OnMessage(msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_TIMER:
+            if (wp == kTimerId) {
+                OnTick();
+                return 0;
+            }
+            break;
+        case WM_APP_INPUT:
+            ProcessPendingInput(GetTickCount64());
+            hooks::InputProcessed();
+            AfterStateChange();
+            return 0;
+        case WM_APP_TRIGGER:
+            OnMouseTrigger(wp != 0);
+            return 0;
+        case WM_APP_TRAY:
+            switch (LOWORD(lp)) {
+                case WM_LBUTTONUP:
+                    ProcessPendingInput(GetTickCount64());
+                    core_.ToggleIcons();
+                    AfterStateChange();
+                    break;
+                case WM_RBUTTONUP:
+                case WM_CONTEXTMENU:
+                    ShowTrayMenu();
+                    break;
+                default:
+                    break;
+            }
+            return 0;
+        case WM_APP_CLI:
+            switch (static_cast<int>(wp)) {
+                case kCliRestore:
+                    core_.RestoreAll();
+                    AfterStateChange();
+                    break;
+                case kCliToggleIcons:
+                    PrepareAction();
+                    core_.ToggleIcons();
+                    AfterStateChange();
+                    break;
+                case kCliToggleTaskbar:
+                    PrepareAction();
+                    core_.ToggleTaskbar();
+                    AfterStateChange();
+                    break;
+                case kCliToggleFull:
+                    PrepareAction();
+                    core_.ToggleAll();
+                    AfterStateChange();
+                    break;
+                case kCliSettings:
+                    OpenSettings();
+                    break;
+                case kCliExit:
+                    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                    break;
+                default:
+                    break;
+            }
+            return 0;
+        case WM_HOTKEY:
+            OnHotkey(static_cast<int>(wp));
+            return 0;
+        case WM_QUERYENDSESSION:
+            RestoreForSessionEnd();
+            return TRUE;
+        case WM_ENDSESSION:
+            if (wp) {
+                Cleanup();
+                PostQuitMessage(0);
+            }
+            return 0;
+        case WM_CLOSE:
+            DestroyWindow(hwnd_);
+            return 0;
+        case WM_DESTROY:
+            Cleanup();
+            PostQuitMessage(0);
+            return 0;
+        default:
+            break;
+    }
+    if (taskbarCreatedMsg_ != 0 && msg == taskbarCreatedMsg_) {
+        // Explorer 重启：重建托盘图标并重新同步隐藏状态
+        trayAdded_ = false;
+        lastTip_.clear();
+        if (!noTray_) trayAdded_ = CreateTrayIcon();
+        SyncShell();
+        UpdateTray();
+        return 0;
+    }
+    return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+// ---------------- 定时 / 输入 / 热键 ----------------
+
+void App::OnTick() {
+    const uint64_t now = GetTickCount64();
+    RefreshFullscreenState();
+    ProcessPendingInput(now);
+    // 托盘图标可能因 Explorer 尚未就绪而添加失败，这里补建
+    if (!noTray_ && !trayAdded_) {
+        trayAdded_ = CreateTrayIcon();
+        if (trayAdded_) UpdateTray();
+    }
+    AfterStateChange();
+}
+
+void App::RefreshFullscreenState() {
+    fullscreenActive_ = shell::IsFullscreenOrMaximizedAppActive(hwnd_);
+}
+
+void App::PrepareAction() {
+    RefreshFullscreenState();
+    ProcessPendingInput(GetTickCount64());
+}
+
+void App::ProcessPendingInput(uint64_t now) {
+    uint64_t last = hooks::Installed() ? hooks::LastInputTick() : hooks::SystemLastInputTick();
+    if (last == 0) last = now;
+    core_.Advance(now, last, fullscreenActive_);
+}
+
+void App::AfterStateChange() {
+    SyncShell();
+    UpdateTray();
+    ScheduleNextTick();
+}
+
+// 动态定时：平时每 500 ms 巡检一次；距自动隐藏只剩几百毫秒时，把定时器设到那一刻，
+// 保证在最后一次真实输入后恰好 N 秒（N = IdleSeconds）触发，误差仅为系统定时器精度（毫秒级）。
+void App::ScheduleNextTick() {
+    if (!hwnd_) return;
+    const uint64_t now = GetTickCount64();
+    uint64_t next = kHousekeepingMs;
+    const uint64_t due = core_.MsUntilAutoHide(now);
+    if (due > 0 && due < next) next = due;
+    if (next < 10) next = 10;
+    SetTimer(hwnd_, kTimerId, static_cast<UINT>(next), nullptr);
+}
+
+void App::OnHotkey(int id) {
+    const uint64_t now = GetTickCount64();
+    RefreshFullscreenState();
+    ProcessPendingInput(now);
+
+    if (id == HK_EMERGENCY) {
+        core_.RestoreAll();
+        AfterStateChange();
+        return;
+    }
+    // 这次按键只是把桌面从“自动隐藏”中唤醒：只唤醒，不再执行切换
+    if (core_.AutoRestoredWithin(now, 450)) {
+        AfterStateChange();
+        return;
+    }
+    switch (id) {
+        case HK_ALL:
+            core_.ToggleAll();
+            break;
+        case HK_ICONS:
+            core_.ToggleIcons();
+            break;
+        case HK_TASKBAR:
+            core_.ToggleTaskbar();
+            break;
+        case HK_TRIGGER:
+            ApplyTriggerAction();
+            break;
+        default:
+            break;
+    }
+    AfterStateChange();
+}
+
+void App::OnMouseTrigger(bool woke) {
+    RefreshFullscreenState();
+    ProcessPendingInput(GetTickCount64());
+    // woke=true 表示这一下只是把桌面从“自动隐藏”中唤醒，不再切换目标
+    if (!woke) ApplyTriggerAction();
+    AfterStateChange();
+}
+
+void App::ApplyTriggerAction() {
+    core_.ApplyTarget(cfg_.toggleTarget);
+}
+
+// ---------------- 同步到系统外壳 ----------------
+
+void App::SyncShell() {
+    const bool iconsHidden = core_.IconsHidden();
+    shell::SyncIcons(iconsHidden);
+
+    const bool tbHidden = core_.TaskbarHidden();
+    const bool wantAuto = (cfg_.taskbarMode == TaskbarMode::AutoHide);
+
+    if (!tbHidden) {
+        if (appliedTaskbar_ == kTbFullHidden) {
+            shell::ShowTaskbars();
+        } else if (appliedTaskbar_ == kTbAutoHidden) {
+            shell::SetTaskbarAutoHidden(false, origAbsState_);
+        }
+        appliedTaskbar_ = kTbVisible;
+    } else if (appliedTaskbar_ == kTbVisible) {
+        if (wantAuto) {
+            shell::SetTaskbarAutoHidden(true, origAbsState_);
+            appliedTaskbar_ = kTbAutoHidden;
+        } else {
+            shell::HideTaskbarsFull();
+            appliedTaskbar_ = kTbFullHidden;
+        }
+    } else if (appliedTaskbar_ == kTbFullHidden && wantAuto) {
+        // 彻底隐藏 → 系统自动隐藏：先恢复窗口，再开启系统自动隐藏
+        shell::ShowTaskbars();
+        shell::SetTaskbarAutoHidden(true, origAbsState_);
+        appliedTaskbar_ = kTbAutoHidden;
+    } else if (appliedTaskbar_ == kTbAutoHidden && !wantAuto) {
+        // 系统自动隐藏 → 彻底隐藏
+        shell::SetTaskbarAutoHidden(false, origAbsState_);
+        shell::HideTaskbarsFull();
+        appliedTaskbar_ = kTbFullHidden;
+    } else if (appliedTaskbar_ == kTbFullHidden) {
+        // 幂等重试：Explorer 重启、任务栏重建或弹窗漏网时兜底再隐藏
+        shell::HideTaskbarsFull();
+    }
+
+    shell::SetGuardActive(appliedTaskbar_ == kTbFullHidden);
+    SyncHooksState();
+}
+
+void App::SyncHooksState() {
+    const bool anyAuto =
+        (core_.Icons() == Comp::HiddenAuto) || (core_.Taskbar() == Comp::HiddenAuto);
+    hooks::SetAutoHidden(anyAuto);
+    // 隐藏桌面（自动或手动）期间隐藏鼠标光标，任意真实输入或恢复显示后还原
+    shell::SetCursorHidden(cfg_.core.hideCursor && core_.CursorHidden());
+    hooks::SetCursorHidden(shell::IsCursorHidden());
+    // 暂停或全屏 / 最大化应用暂停期间鼠标触发键放行给当前应用，不做拦截
+    hooks::SetMouseTriggerActive(cfg_.mouseTrigger != MouseTrigger::None && !core_.MaximizedAppActive() &&
+                                 !core_.Paused());
+}
+
+// ---------------- 设置 ----------------
+
+void App::OpenSettings() {
+    if (settingsOpen_) return;
+    settingsOpen_ = true;
+
+    // 打开设置期间冻结自动隐藏，并让自动隐藏的组件先恢复现场
+    const uint64_t now = GetTickCount64();
+    const bool wasPaused = core_.Paused();
+    core_.SetPaused(now, true);
+    AfterStateChange();
+
+    AppConfig edited = cfg_;
+    const bool ok = ShowSettingsDialog(hInst_, hwnd_, cfg_, edited);
+    if (ok) {
+        cfg_ = edited;
+        const bool saved = SaveConfig(cfg_);
+        core_.SetConfig(GetTickCount64(), cfg_.core);
+        hooks::SetMouseTrigger(cfg_.mouseTrigger);
+        RegisterHotkeys();
+        if (!saved && !noTray_) NotifyBalloon(L"DeskHider", L"配置保存失败，本次设置仅在当前运行期间生效。");
+    }
+    // 恢复调用前的暂停状态；若之前未暂停，会重置空闲基准，避免刚关窗口就立刻隐藏
+    core_.SetPaused(GetTickCount64(), wasPaused);
+    settingsOpen_ = false;
+    AfterStateChange();
+
+    if (ok && !failedHotkeys_.empty() && !noTray_) {
+        const std::wstring text =
+            L"以下快捷键注册失败（可能被其他程序占用）：\n" + JoinHotkeys(failedHotkeys_);
+        NotifyBalloon(L"DeskHider", text.c_str());
+    }
+}
+
+void App::OpenConfigFile() {
+    const std::wstring path = ConfigPath();
+    ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void App::RegisterHotkeys() {
+    failedHotkeys_.clear();
+    auto reg = [this](int id, const HotkeySpec& hk, bool report) -> bool {
+        UnregisterHotKey(hwnd_, id);
+        if (hk.Empty()) return true;
+        if (RegisterHotKey(hwnd_, id, hk.mods | MOD_NOREPEAT, hk.vk)) return true;
+        if (report) failedHotkeys_.push_back(FormatHotkey(hk));
+        return false;
+    };
+    // 应急恢复键最先注册，避免被手改配置写成相同组合的可配置热键抢占
+    emergencyHotkeyOk_ = reg(HK_EMERGENCY, EmergencyHotkey(), false);
+    reg(HK_ALL, cfg_.hkToggleAll, true);
+    reg(HK_ICONS, cfg_.hkToggleIcons, true);
+    reg(HK_TASKBAR, cfg_.hkToggleTaskbar, true);
+    reg(HK_TRIGGER, cfg_.hkTrigger, true);
+}
+
+void App::UnregisterHotkeys() {
+    for (const int id : {HK_ALL, HK_ICONS, HK_TASKBAR, HK_TRIGGER, HK_EMERGENCY}) {
+        UnregisterHotKey(hwnd_, id);
+    }
+}
+
+// ---------------- 托盘 ----------------
+
+std::wstring App::BuildTooltip() const {
+    std::wstring s = L"DeskHider";
+    if (core_.Paused()) {
+        s += L" · 已暂停";
+    } else if (!core_.Enabled()) {
+        s += L" · 自动隐藏已关闭";
+    }
+    s += L"｜图标:";
+    s += core_.IconsHidden() ? L"隐藏" : L"显示";
+    s += L" 任务栏:";
+    s += core_.TaskbarHidden() ? L"隐藏" : L"显示";
+    if (!failedHotkeys_.empty()) s += L"（部分快捷键注册失败）";
+    return s;
+}
+
+bool App::CreateTrayIcon() {
+    NOTIFYICONDATAW nid{sizeof(nid)};
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WM_APP_TRAY;
+    nid.hIcon = icon_;
+    lastTip_ = BuildTooltip();
+    StringCchCopyW(nid.szTip, ARRAYSIZE(nid.szTip), lastTip_.c_str());
+    return Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
+}
+
+void App::RemoveTrayIcon() {
+    if (!trayAdded_) return;
+    NOTIFYICONDATAW nid{sizeof(nid)};
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    trayAdded_ = false;
+}
+
+void App::UpdateTray() {
+    if (!trayAdded_) return;
+    std::wstring tip = BuildTooltip();
+    if (tip == lastTip_) return;
+    lastTip_ = tip;
+    NOTIFYICONDATAW nid{sizeof(nid)};
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_TIP;
+    StringCchCopyW(nid.szTip, ARRAYSIZE(nid.szTip), tip.c_str());
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void App::NotifyBalloon(const wchar_t* title, const wchar_t* text) {
+    if (!trayAdded_) return;
+    NOTIFYICONDATAW nid{sizeof(nid)};
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    StringCchCopyW(nid.szInfoTitle, ARRAYSIZE(nid.szInfoTitle), title);
+    StringCchCopyW(nid.szInfo, ARRAYSIZE(nid.szInfo), text);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void App::ShowTrayMenu() {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING | (core_.Enabled() ? MF_CHECKED : MF_UNCHECKED), IDM_ENABLED,
+                L"启用空闲自动隐藏");
+    AppendMenuW(menu, MF_STRING | (core_.Paused() ? MF_CHECKED : MF_UNCHECKED), IDM_PAUSE,
+                core_.Paused() ? L"继续自动隐藏" : L"暂停自动隐藏");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, IDM_TOGGLE_ICONS, core_.IconsHidden() ? L"显示桌面图标" : L"隐藏桌面图标");
+    AppendMenuW(menu, MF_STRING, IDM_TOGGLE_TASKBAR,
+                core_.TaskbarHidden() ? L"显示任务栏" : L"隐藏任务栏");
+    AppendMenuW(menu, MF_STRING, IDM_TOGGLE_ALL, core_.AnyHidden() ? L"恢复全部" : L"隐藏全部（图标+任务栏）");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"设置...");
+    AppendMenuW(menu, MF_STRING | (shell::AutoStartEnabled() ? MF_CHECKED : MF_UNCHECKED), IDM_AUTOSTART,
+                L"开机自启");
+    AppendMenuW(menu, MF_STRING, IDM_OPEN_CONFIG, L"打开配置文件");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, IDM_EXIT, L"退出（恢复全部显示）");
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd_);
+    const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd_,
+                                   nullptr);
+    DestroyMenu(menu);
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+    if (cmd) HandleMenuCommand(static_cast<UINT>(cmd));
+}
+
+void App::HandleMenuCommand(UINT cmd) {
+    switch (cmd) {
+        case IDM_ENABLED:
+            cfg_.core.enabled = !cfg_.core.enabled;
+            core_.SetConfig(GetTickCount64(), cfg_.core);
+            SaveConfig(cfg_);
+            AfterStateChange();
+            break;
+        case IDM_PAUSE:
+            core_.SetPaused(GetTickCount64(), !core_.Paused());
+            AfterStateChange();
+            break;
+        case IDM_TOGGLE_ICONS:
+            PrepareAction();
+            core_.ToggleIcons();
+            AfterStateChange();
+            break;
+        case IDM_TOGGLE_TASKBAR:
+            PrepareAction();
+            core_.ToggleTaskbar();
+            AfterStateChange();
+            break;
+        case IDM_TOGGLE_ALL:
+            PrepareAction();
+            core_.ToggleAll();
+            AfterStateChange();
+            break;
+        case IDM_SETTINGS:
+            OpenSettings();
+            break;
+        case IDM_AUTOSTART: {
+            const bool enable = !shell::AutoStartEnabled();
+            if (!shell::AutoStartSet(enable) && !noTray_) {
+                NotifyBalloon(L"DeskHider", enable ? L"设置开机自启失败。" : L"取消开机自启失败。");
+            }
+            break;
+        }
+        case IDM_OPEN_CONFIG:
+            OpenConfigFile();
+            break;
+        case IDM_EXIT:
+            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+            break;
+        default:
+            break;
+    }
+}
+
+// ---------------- 退出 / 会话结束 ----------------
+
+void App::RestoreForSessionEnd() {
+    core_.RestoreAll();
+    SyncShell();
+}
+
+void App::Cleanup() {
+    if (cleaned_) return;
+    cleaned_ = true;
+
+    KillTimer(hwnd_, kTimerId);
+    UnregisterHotkeys();
+    hooks::Uninstall();
+
+    // 先恢复现场，再拆守护钩子与托盘
+    shell::SetGuardActive(false);
+    shell::SyncIcons(false);
+    shell::ShowTaskbars();
+    shell::SetTaskbarAutoHidden(false, origAbsState_);
+    appliedTaskbar_ = kTbVisible;
+    shell::SetCursorHidden(false);
+    shell::ForceRestoreCursor();
+    shell::UninstallTaskbarGuard();
+
+    RemoveTrayIcon();
+    if (icon_) {
+        DestroyIcon(icon_);
+        icon_ = nullptr;
+    }
+}

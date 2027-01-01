@@ -1,0 +1,9 @@
+build/
+dist/
+out/
+.vs/
+*.user
+*.log
+
+# 本地运行配置（默认配置由程序首次运行生成）
+config.ini
