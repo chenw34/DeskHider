@@ -3,19 +3,30 @@
 #include <shellapi.h>
 
 #include <cwctype>
+#include <cstdlib>
 #include <string>
 
 #include "App.h"
 #include "Config.h"
 #include "Hooks.h"
+#include "Log.h"
 #include "Shell.h"
+#include "Watchdog.h"
 
 namespace {
 
 // 未处理异常时按状态日志兜底恢复系统外壳状态（任务栏 / 自动隐藏 / 光标）
-LONG WINAPI CrashRecoverShell(EXCEPTION_POINTERS*) {
-    shell::RecoverFromJournal();
+LONG WINAPI CrashRecoverShell(EXCEPTION_POINTERS* ep) {
+    const DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+    const void* address = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+    logger::Error(L"Unhandled exception in main: code=0x%08lX address=%p", code, address);
+    const bool recovered = shell::RecoverFromJournal();
     shell::ForceRestoreCursor();
+    if (recovered) {
+        logger::Warn(L"Main crash recovery completed");
+    } else {
+        logger::Info(L"Main crash recovery had no pending shell journal");
+    }
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -38,17 +49,19 @@ void ShowUsage() {
 }  // namespace
 
 int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    SetUnhandledExceptionFilter(CrashRecoverShell);
-
     int action = kCliNone;
     bool noTray = false;
+    DWORD watchdogPid = 0;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
         for (int i = 1; i < argc; ++i) {
             const std::wstring a = ToLower(argv[i]);
-            if (a == L"--no-tray") {
+            if (a == L"--watchdog" && i + 1 < argc) {
+                wchar_t* end = nullptr;
+                const unsigned long pid = wcstoul(argv[++i], &end, 10);
+                if (end != argv[i] && *end == L'\0' && pid != 0) watchdogPid = static_cast<DWORD>(pid);
+            } else if (a == L"--no-tray") {
                 noTray = true;
             } else if (a == L"--settings") {
                 action = kCliSettings;
@@ -70,6 +83,12 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
         LocalFree(argv);
     }
+
+    // 守护进程模式：不进入单实例互斥，也不初始化 UI / 配置，只等待主进程退出
+    if (watchdogPid != 0) return watchdog::Run(watchdogPid);
+
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    SetUnhandledExceptionFilter(CrashRecoverShell);
 
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\DeskHider.SingleInstance");
     if (!mutex) return 1;  // 无法保证单实例时不再启动，避免出现两个常驻实例互相抢占
@@ -113,11 +132,16 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     App app;
     if (!app.Init(hInst, cfg, cfg.noTray)) {
+        logger::Error(L"Main initialization failed");
         CloseHandle(mutex);
         return 1;
     }
+    logger::Info(L"Main started: pid=%lu action=%d noTray=%d", GetCurrentProcessId(), action, noTray ? 1 : 0);
+    // 主进程就绪后拉起守护进程：主进程被强杀 / 崩溃后由守护进程按状态日志恢复桌面
+    watchdog::StartForCurrentProcess();
     if (action == kCliSettings) app.RequestCliAction(kCliSettings);
     const int rc = app.Run();
+    logger::Info(L"Main exited: code=%d", rc);
     CloseHandle(mutex);
     return rc;
 }

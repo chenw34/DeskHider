@@ -9,6 +9,7 @@
 #include <iterator>
 
 #include "Coverage.h"
+#include "Log.h"
 
 namespace {
 
@@ -150,6 +151,7 @@ bool shell::LoadShellJournal(ShellJournal& out) {
     out.autoHideOriginal =
         static_cast<UINT>(GetPrivateProfileIntW(kJournalSection, L"AutoHideOriginal", ABS_ALWAYSONTOP, path.c_str()));
     out.cursorHidden = GetPrivateProfileIntW(kJournalSection, L"CursorHidden", 0, path.c_str()) != 0;
+    out.ownerPid = static_cast<DWORD>(GetPrivateProfileIntW(kJournalSection, L"OwnerPid", 0, path.c_str()));
     return out.iconsHidden || out.taskbar != ShellTaskbarState::None || out.cursorHidden;
 }
 
@@ -172,9 +174,16 @@ void shell::SaveShellJournal(const ShellJournal& journal) {
     PutJournalString(tmp, L"Taskbar", taskbar);
     PutJournalString(tmp, L"AutoHideOriginal", std::to_wstring(journal.autoHideOriginal));
     PutJournalString(tmp, L"CursorHidden", journal.cursorHidden ? L"1" : L"0");
+    PutJournalString(tmp, L"OwnerPid", std::to_wstring(GetCurrentProcessId()));
     // 先写临时文件再整体替换，避免写到一半被强杀留下残缺日志
     if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        CopyFileW(tmp.c_str(), path.c_str(), FALSE);
+        const DWORD moveErr = GetLastError();
+        if (!CopyFileW(tmp.c_str(), path.c_str(), FALSE)) {
+            const DWORD copyErr = GetLastError();
+            logger::Error(L"Failed to save shell journal: moveErr=%lu copyErr=%lu", moveErr, copyErr);
+        } else {
+            logger::Warn(L"Shell journal atomic replace failed (error=%lu), used copy fallback", moveErr);
+        }
         DeleteFileW(tmp.c_str());
     }
 }
@@ -215,12 +224,16 @@ void RawSetTaskbarAutoHidden(bool hide, UINT restoreState) {
 
 }  // namespace
 
-bool shell::RecoverFromJournal() {
+bool shell::RecoverFromJournal(DWORD expectedOwnerPid) {
     ShellJournal journal;
     if (!LoadShellJournal(journal)) {
         ClearShellJournal();
         return false;
     }
+    if (expectedOwnerPid != 0 && journal.ownerPid != expectedOwnerPid) return false;
+    logger::Info(L"Recovering shell state: ownerPid=%lu iconsHidden=%d taskbar=%d autoHideOriginal=%u cursorHidden=%d",
+                 journal.ownerPid, journal.iconsHidden ? 1 : 0, static_cast<int>(journal.taskbar),
+                 journal.autoHideOriginal, journal.cursorHidden ? 1 : 0);
     if (journal.iconsHidden) RawSyncIcons(false);
     if (journal.taskbar == ShellTaskbarState::Full) {
         RawShowTaskbars();
@@ -473,6 +486,7 @@ void shell::SetCursorHidden(bool hidden) {
         if (ReplaceSystemCursorsWithBlank()) {
             g_cursorHidden.store(true);
         } else {
+            logger::Warn(L"Failed to replace system cursors with blank cursor");
             LoadShellJournal(journal);
             journal.cursorHidden = false;
             SaveShellJournal(journal);

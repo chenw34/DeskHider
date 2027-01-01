@@ -1,0 +1,77 @@
+#include "Log.h"
+
+#include <windows.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+
+namespace {
+
+constexpr DWORD kMaxLogBytes = 1024 * 1024;
+
+std::wstring LogDir() {
+    wchar_t appdata[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+    std::wstring dir;
+    if (n > 0 && n < MAX_PATH) {
+        dir.assign(appdata, n);
+        dir += L"\\DeskHider";
+    } else {
+        dir = L".";
+    }
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+
+void WriteLine(const wchar_t* level, const wchar_t* fmt, va_list args) {
+    wchar_t message[1024] = {};
+    _vsnwprintf_s(message, _TRUNCATE, fmt, args);
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t line[1400] = {};
+    _snwprintf_s(line, _TRUNCATE, L"%04u-%02u-%02u %02u:%02u:%02u.%03u [pid=%lu][%s] %ls\r\n", st.wYear, st.wMonth,
+                 st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentProcessId(), level, message);
+    char utf8[8192] = {};
+    const int bytes =
+        WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, static_cast<int>(sizeof(utf8)), nullptr, nullptr);
+    if (bytes <= 1) return;
+
+    const std::wstring path = LogDir() + L"\\DeskHider.log";
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) && fad.nFileSizeHigh == 0 &&
+        fad.nFileSizeLow > kMaxLogBytes) {
+        const std::wstring backup = path + L".1";
+        MoveFileExW(path.c_str(), backup.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(h, utf8, static_cast<DWORD>(bytes - 1), &written, nullptr);
+    CloseHandle(h);
+}
+
+}  // namespace
+
+void logger::Info(const wchar_t* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    WriteLine(L"INFO", fmt, args);
+    va_end(args);
+}
+
+void logger::Warn(const wchar_t* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    WriteLine(L"WARN", fmt, args);
+    va_end(args);
+}
+
+void logger::Error(const wchar_t* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    WriteLine(L"ERROR", fmt, args);
+    va_end(args);
+}

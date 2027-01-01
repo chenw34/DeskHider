@@ -22,7 +22,9 @@ add_executable(DeskHider WIN32
   src/Core.cpp
   src/Config.cpp
   src/Hooks.cpp
+  src/Log.cpp
   src/Shell.cpp
+  src/Watchdog.cpp
   src/SettingsDialog.cpp
   "${CMAKE_CURRENT_BINARY_DIR}/DeskHider.rc"
 )

@@ -23,13 +23,15 @@ struct ShellJournal {
     ShellTaskbarState taskbar = ShellTaskbarState::None;
     UINT autoHideOriginal = ABS_ALWAYSONTOP;
     bool cursorHidden = false;
+    DWORD ownerPid = 0;  // 写入该日志的主进程 PID，供守护进程确认日志归属
 };
 
 bool LoadShellJournal(ShellJournal& out);            // 读取状态日志；文件不存在或内容为空返回 false
 void SaveShellJournal(const ShellJournal& journal);  // 写入状态日志；内容为空时删除文件
 void ClearShellJournal();
-// 按状态日志恢复桌面图标、任务栏、自动隐藏原始设置与系统光标，并清除日志；无可恢复内容返回 false
-bool RecoverFromJournal();
+// 按状态日志恢复桌面图标、任务栏、自动隐藏原始设置与系统光标，并清除日志；无可恢复内容返回 false。
+// expectedOwnerPid 非 0 时只恢复归属于该进程的日志，避免旧守护进程误恢复新实例刚写入的状态。
+bool RecoverFromJournal(DWORD expectedOwnerPid = 0);
 
 HWND FindDesktopListView();         // 动态发现桌面 SysListView32（兼容 WorkerW 结构）
 std::vector<HWND> FindTaskbars();   // 主任务栏 + 所有副屏任务栏

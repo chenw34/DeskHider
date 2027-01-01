@@ -9,6 +9,7 @@
 #include <string>
 
 #include "Hooks.h"
+#include "Log.h"
 #include "SettingsDialog.h"
 #include "Shell.h"
 
@@ -109,6 +110,7 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
 
     if (!noTray_) {
         if (!failedHotkeys_.empty()) {
+            logger::Warn(L"Hotkey registration failed: count=%zu", failedHotkeys_.size());
             const std::wstring text =
                 L"以下快捷键注册失败（可能被其他程序占用）：\n" + JoinHotkeys(failedHotkeys_) +
                 L"\n可在托盘菜单“设置”中修改。";
@@ -454,6 +456,7 @@ void App::OpenSettings() {
         hooks::SetIdleInputMode(cfg_.idleInput);
         RegisterHotkeys();
         if (!saved && !noTray_) NotifyBalloon(L"DeskHider", L"配置保存失败，本次设置仅在当前运行期间生效。");
+        if (!saved) logger::Error(L"Failed to save config after settings dialog");
     }
     // 恢复调用前的暂停状态；若之前未暂停，会重置空闲基准，避免刚关窗口就立刻隐藏
     core_.SetPaused(GetTickCount64(), wasPaused);
@@ -593,7 +596,7 @@ void App::HandleMenuCommand(UINT cmd) {
         case IDM_ENABLED:
             cfg_.core.enabled = !cfg_.core.enabled;
             core_.SetConfig(GetTickCount64(), cfg_.core);
-            SaveConfig(cfg_);
+            if (!SaveConfig(cfg_)) logger::Error(L"Failed to save config after toggling auto-hide");
             AfterStateChange();
             break;
         case IDM_PAUSE:
