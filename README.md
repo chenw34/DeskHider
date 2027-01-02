@@ -179,7 +179,7 @@ DeskHider/
 ├─ resource.rc.in          # 资源模板（图标 + 清单 + 版本信息）
 ├─ assets/icon.ico         # 程序图标（tools/gen_icon.py 生成）
 ├─ docs/settings-preview.png # 设置窗口预览图
-├─ docs/releases/v0.5.1.md   # 对应版本的 GitHub Release 更新说明
+├─ docs/releases/v0.5.2.md   # 对应版本的 GitHub Release 更新说明
 ├─ tools/gen_icon.py       # 图标生成脚本（纯标准库）
 ├─ src/
 │  ├─ main.cpp             # 入口：DPI、命令行解析、版本输出、单实例与指令转发

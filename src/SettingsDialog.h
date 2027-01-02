@@ -3,6 +3,8 @@
 #include <windows.h>
 
 #include <functional>
+#include <string>
+#include <vector>
 
 #include "Config.h"
 
@@ -16,6 +18,8 @@ struct SettingsDialogCallbacks {
     std::function<bool(bool enabled)> setAutoStart;
     std::function<void()> openLogFolder;
     std::function<void(HWND dialog)> showAbout;
+    // 在不改变当前生效配置的前提下测试候选快捷键能否注册，返回注册失败的热键文本
+    std::function<std::vector<std::wstring>(const AppConfig& candidate)> probeHotkeys;
 };
 
 namespace settings_layout {

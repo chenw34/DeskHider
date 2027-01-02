@@ -585,8 +585,10 @@ static void TestTriggerResolver() {
     using hooks::TriggerResolver;
     constexpr UINT kSysMs = 500;
 
-    // 判定参数：同键上限 180ms，其他情况沿用系统时间；位置容差至少 ±12px
-    CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Forward, MouseTrigger::Forward, kSysMs) == 180);
+    // 判定参数：同键默认 250ms，可自定义；其他情况沿用系统时间；位置容差至少 ±12px
+    CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Forward, MouseTrigger::Forward, kSysMs) == 250);
+    CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Forward, MouseTrigger::Forward, kSysMs, 320) == 320);
+    CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Forward, MouseTrigger::Forward, kSysMs, 500) == 500);
     CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Back, MouseTrigger::Forward, kSysMs) == kSysMs);
     CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::None, MouseTrigger::Forward, kSysMs) == kSysMs);
     CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Forward, MouseTrigger::Forward, 100) == 100);
@@ -617,35 +619,51 @@ static void TestTriggerResolver() {
         CHECK(!r.HasPending());
     }
 
-    // 同键单击：等待 180ms + 20ms 缓冲后结算，超时前不触发
+    // 同键单击：等待 250ms + 20ms 缓冲后结算，超时前不触发
     {
         r.Reset();
         auto out = down(MouseTrigger::Forward, 3000, 100, 100, true, MouseTrigger::Forward, MouseTrigger::Forward);
         CHECK(out.action == TriggerAction::None);
         CHECK(r.HasPending());
-        CHECK(r.MsUntilFlush(3000) == 200);
-        CHECK(r.OnTimer(3199).action == TriggerAction::None);
+        CHECK(r.MsUntilFlush(3000) == 270);
+        CHECK(r.OnTimer(3269).action == TriggerAction::None);
         CHECK(r.HasPending());
-        CHECK(r.MsUntilFlush(3199) == 1);
-        out = r.OnTimer(3200);
+        CHECK(r.MsUntilFlush(3269) == 1);
+        out = r.OnTimer(3270);
         CHECK(out.action == TriggerAction::Single && out.woke);
         CHECK(!r.HasPending());
     }
 
-    // 同键双击：180ms 内且位移在 ±12px 容差内立即触发双击，取消待结算单击
+    // 同键双击：250ms 内且位移在 ±12px 容差内立即触发双击，取消待结算单击
     {
         r.Reset();
         down(MouseTrigger::Forward, 4000, 100, 100, true, MouseTrigger::Forward, MouseTrigger::Forward);
-        auto out = down(MouseTrigger::Forward, 4180, 112, 88, false, MouseTrigger::Forward, MouseTrigger::Forward);
+        auto out = down(MouseTrigger::Forward, 4250, 112, 88, false, MouseTrigger::Forward, MouseTrigger::Forward);
         CHECK(out.action == TriggerAction::Double && out.woke);
         CHECK(!r.HasPending());
     }
     {
         r.Reset();
         down(MouseTrigger::Forward, 5000, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward);
-        auto out = down(MouseTrigger::Forward, 5000 + 181, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward);
+        auto out = down(MouseTrigger::Forward, 5000 + 251, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward);
         CHECK(out.action == TriggerAction::Single);  // 上一按不构成双击，先结算单击
         CHECK(r.HasPending());                       // 第二按成为新的待判定单击
+    }
+    // 自定义同键间隔：320ms 内构成双击，超时不构成
+    {
+        r.Reset();
+        CHECK(r.OnDown(MouseTrigger::Forward, 5500, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward, kSysMs,
+                       4, 4, 320)
+                  .action == TriggerAction::None);
+        auto out = r.OnDown(MouseTrigger::Forward, 5820, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward,
+                            kSysMs, 4, 4, 320);
+        CHECK(out.action == TriggerAction::Double);
+        r.Reset();
+        r.OnDown(MouseTrigger::Forward, 6010, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward, kSysMs, 4, 4,
+                 320);
+        out = r.OnDown(MouseTrigger::Forward, 6331, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward, kSysMs,
+                       4, 4, 320);
+        CHECK(out.action == TriggerAction::Single);
     }
     {
         r.Reset();
@@ -664,8 +682,8 @@ static void TestTriggerResolver() {
               TriggerAction::Double);
         CHECK(down(MouseTrigger::Forward, 7200, 10, 10, false, MouseTrigger::Forward, MouseTrigger::Forward).action ==
               TriggerAction::None);
-        CHECK(r.OnTimer(7399).action == TriggerAction::None);
-        CHECK(r.OnTimer(7400).action == TriggerAction::Single);
+        CHECK(r.OnTimer(7469).action == TriggerAction::None);
+        CHECK(r.OnTimer(7470).action == TriggerAction::Single);
     }
 
     // 抖动去抖：30ms 内重复按下被忽略，不误判为双击，也不重置第一次的等待状态
@@ -674,8 +692,8 @@ static void TestTriggerResolver() {
         down(MouseTrigger::Back, 8000, 50, 50, false, MouseTrigger::Back, MouseTrigger::Back);
         auto out = down(MouseTrigger::Back, 8010, 50, 50, false, MouseTrigger::Back, MouseTrigger::Back);
         CHECK(out.action == TriggerAction::None);
-        CHECK(r.MsUntilFlush(8010) == 190);
-        CHECK(r.OnTimer(8200).action == TriggerAction::Single);
+        CHECK(r.MsUntilFlush(8010) == 260);
+        CHECK(r.OnTimer(8270).action == TriggerAction::Single);
         CHECK(!r.HasPending());
     }
 
@@ -757,6 +775,7 @@ static void TestDefaultConfig() {
     CHECK(cfg.mouseTrigger == MouseTrigger::None);
     CHECK(cfg.mouseDoubleTrigger == MouseTrigger::None);
     CHECK(cfg.doubleClickTarget == ToggleTarget::Icons);
+    CHECK(cfg.mouseDoubleClickMs == 250);
     CHECK(FormatHotkey(cfg.hkTrigger) == L"Ctrl+Alt+X");
     const std::array<CycleStep, 4> defOrder{CycleStep::Icons, CycleStep::Both, CycleStep::Taskbar, CycleStep::Show};
     CHECK(cfg.core.cycleOrder == defOrder);
@@ -801,6 +820,7 @@ static void TestConfigIo() {
     cfg.mouseTrigger = MouseTrigger::Back;
     cfg.mouseDoubleTrigger = MouseTrigger::Forward;
     cfg.doubleClickTarget = ToggleTarget::Taskbar;
+    cfg.mouseDoubleClickMs = 320;
     cfg.recoveryTask = false;
     const std::array<CycleStep, 4> order{CycleStep::Taskbar, CycleStep::Show, CycleStep::Icons, CycleStep::Both};
     cfg.core.cycleOrder = order;
@@ -817,6 +837,7 @@ static void TestConfigIo() {
     CHECK(loaded.mouseTrigger == MouseTrigger::Back);
     CHECK(loaded.mouseDoubleTrigger == MouseTrigger::Forward);
     CHECK(loaded.doubleClickTarget == ToggleTarget::Taskbar);
+    CHECK(loaded.mouseDoubleClickMs == 320);
     CHECK(loaded.core.cycleOrder == order);
     CHECK(loaded.hkTrigger == cfg.hkTrigger);
     CHECK(!loaded.recoveryTask);
@@ -856,8 +877,13 @@ static void TestConfigIo() {
     WriteIniRaw(path, L"General", L"TriggerMouseDouble", L"side9");
     WriteIniRaw(path, L"General", L"TriggerDoubleTarget", L"cycle");
     WriteIniRaw(path, L"General", L"IdleInput", L"sideways");
+    WriteIniRaw(path, L"General", L"TriggerDoubleClickMs", L"20");
     WriteIniRaw(path, L"Hotkeys", L"Trigger", L"Ctrl+Alt+Nope");
     LoadConfig(loaded);
+    CHECK(loaded.mouseDoubleClickMs == 250);
+    WriteIniRaw(path, L"General", L"TriggerDoubleClickMs", L"999");
+    LoadConfig(loaded);
+    CHECK(loaded.mouseDoubleClickMs == 250);
     CHECK(loaded.mouseTrigger == MouseTrigger::None);
     CHECK(loaded.mouseDoubleTrigger == MouseTrigger::None);
     CHECK(loaded.doubleClickTarget == ToggleTarget::Icons);

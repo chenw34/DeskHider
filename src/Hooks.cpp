@@ -16,6 +16,7 @@ std::atomic<bool> g_cursorHidden{false};
 std::atomic<bool> g_wakePosted{false};
 std::atomic<int> g_mouseTrigger{static_cast<int>(MouseTrigger::None)};
 std::atomic<int> g_mouseDoubleTrigger{static_cast<int>(MouseTrigger::None)};
+std::atomic<int> g_sameKeyDoubleClickMs{static_cast<int>(kDefaultMouseDoubleClickMs)};
 std::atomic<bool> g_mouseTriggerActive{false};
 std::atomic<int> g_idleInputMode{static_cast<int>(IdleInputMode::Any)};
 
@@ -124,7 +125,7 @@ void HandleTriggerDown(MouseTrigger button, MouseTrigger single, MouseTrigger db
                        const MSLLHOOKSTRUCT* ms, bool woke) {
     const TriggerOutcome out = g_triggerResolver.OnDown(
         button, eventTick, ms->pt.x, ms->pt.y, woke, single, dbl, GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK),
-        GetSystemMetrics(SM_CYDOUBLECLK));
+        GetSystemMetrics(SM_CYDOUBLECLK), static_cast<UINT>(g_sameKeyDoubleClickMs.load(std::memory_order_relaxed)));
     if (out.action == TriggerAction::Single) PostTrigger(false, out.woke);
     else if (out.action == TriggerAction::Double) PostTrigger(true, out.woke);
     SyncDeferredTimer();
@@ -204,6 +205,7 @@ bool hooks::Install(HWND notifyWnd) {
     g_wakePosted.store(false);
     g_cursorHidden.store(false);
     g_mouseDoubleTrigger.store(static_cast<int>(MouseTrigger::None));
+    g_sameKeyDoubleClickMs.store(static_cast<int>(kDefaultMouseDoubleClickMs), std::memory_order_relaxed);
     ResetTriggerState();
     // 安装钩子时已在按下的键标记为已按下，避免长按中的按键被当作一次新输入
     for (int vk = 1; vk < 256; ++vk) {
@@ -232,6 +234,7 @@ void hooks::Uninstall() {
     g_wakePosted.store(false);
     g_mouseTrigger.store(static_cast<int>(MouseTrigger::None));
     g_mouseDoubleTrigger.store(static_cast<int>(MouseTrigger::None));
+    g_sameKeyDoubleClickMs.store(static_cast<int>(kDefaultMouseDoubleClickMs), std::memory_order_relaxed);
     g_mouseTriggerActive.store(false);
     ResetTriggerState();
     std::memset(g_keyDown, 0, sizeof(g_keyDown));
@@ -261,6 +264,13 @@ void hooks::SetMouseTrigger(MouseTrigger trigger) {
 void hooks::SetMouseDoubleTrigger(MouseTrigger trigger) {
     const int old = g_mouseDoubleTrigger.exchange(static_cast<int>(trigger), std::memory_order_relaxed);
     if (old != static_cast<int>(trigger)) ClearPendingClick();
+}
+
+void hooks::SetMouseDoubleClickMs(UINT ms) {
+    if (ms < kMinMouseDoubleClickMs) ms = kMinMouseDoubleClickMs;
+    if (ms > kMaxMouseDoubleClickMs) ms = kMaxMouseDoubleClickMs;
+    const int old = g_sameKeyDoubleClickMs.exchange(static_cast<int>(ms), std::memory_order_relaxed);
+    if (old != static_cast<int>(ms)) ClearPendingClick();
 }
 
 void hooks::SetMouseTriggerActive(bool active) {

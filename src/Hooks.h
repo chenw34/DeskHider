@@ -45,14 +45,15 @@ inline bool IsDoubleClickMatch(uint64_t firstTick, int firstX, int firstY, uint6
 }
 
 // 鼠标触发键单击/双击判定参数
-constexpr UINT kSameKeyDoubleClickMs = 180;       // 同键单击+双击时的双击判定上限（不超过系统双击时间）
+constexpr UINT kSameKeyDoubleClickMs = kDefaultMouseDoubleClickMs;  // 同键单击+双击默认判定上限（不超过系统双击时间）
 constexpr uint64_t kDeferredFlushGraceMs = 20;    // 判定截止后再等一小段再执行单击，吸收消息调度抖动
 constexpr uint64_t kTriggerDebounceMs = 30;       // 同一触发键两次有效按下的最小间隔，过滤按键抖动
 constexpr int kTriggerDoubleClickMinHalfPx = 12;  // 侧键双击位置容差下限（系统默认仅约 ±2px）
 
-inline UINT TriggerDoubleClickWindowMs(MouseTrigger single, MouseTrigger dbl, UINT systemDoubleClickMs) {
+inline UINT TriggerDoubleClickWindowMs(MouseTrigger single, MouseTrigger dbl, UINT systemDoubleClickMs,
+                                       UINT sameKeyDoubleClickMs = kDefaultMouseDoubleClickMs) {
     if (single != MouseTrigger::None && single == dbl) {
-        return systemDoubleClickMs < kSameKeyDoubleClickMs ? systemDoubleClickMs : kSameKeyDoubleClickMs;
+        return systemDoubleClickMs < sameKeyDoubleClickMs ? systemDoubleClickMs : sameKeyDoubleClickMs;
     }
     return systemDoubleClickMs;
 }
@@ -87,8 +88,8 @@ public:
     }
 
     TriggerOutcome OnDown(MouseTrigger button, uint64_t eventTick, int x, int y, bool woke, MouseTrigger single,
-                          MouseTrigger dbl, UINT systemDoubleClickMs, int systemDoubleWidth,
-                          int systemDoubleHeight) {
+                          MouseTrigger dbl, UINT systemDoubleClickMs, int systemDoubleWidth, int systemDoubleHeight,
+                          UINT sameKeyDoubleClickMs = kDefaultMouseDoubleClickMs) {
         TriggerOutcome out;
         const int idx = static_cast<int>(button);
         if (button == MouseTrigger::None || idx < 1 || idx >= static_cast<int>(std::size(hasAcceptedDown_))) return out;
@@ -109,7 +110,8 @@ public:
 
         const int halfW = TriggerDoubleClickHalfSlop(systemDoubleWidth);
         const int halfH = TriggerDoubleClickHalfSlop(systemDoubleHeight);
-        const UINT windowMs = TriggerDoubleClickWindowMs(single, dbl, systemDoubleClickMs);
+        const UINT windowMs =
+            TriggerDoubleClickWindowMs(single, dbl, systemDoubleClickMs, sameKeyDoubleClickMs);
 
         if (isSingle && isDouble) {
             if (pending_.active) {
@@ -212,6 +214,7 @@ uint64_t SystemLastInputTick();  // GetLastInputInfo 兜底（钩子安装失败
 
 void SetMouseTrigger(MouseTrigger trigger);        // 设置单击鼠标触发键（None 关闭）
 void SetMouseDoubleTrigger(MouseTrigger trigger);  // 设置双击鼠标触发键（None 关闭，可与单击同键）
+void SetMouseDoubleClickMs(UINT ms);               // 设置同键单击+双击判定间隔（毫秒，自动限制到有效范围）
 void SetMouseTriggerActive(bool active);           // false 时鼠标触发键原样放行并取消待判定单击
 void FlushPendingClick();                          // 处理延迟单击定时器（主窗口 WM_TIMER 调用）
 void SetIdleInputMode(IdleInputMode mode);         // 设置空闲检测认哪些真实输入

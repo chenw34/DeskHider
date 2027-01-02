@@ -69,6 +69,7 @@ private:
     void OpenSettings();
     void OpenConfigFile();
     void RegisterHotkeys();
+    std::vector<std::wstring> ProbeHotkeys(const AppConfig& candidate);
     void UnregisterHotkeys();
     void RestoreForSessionEnd();
     void Cleanup();

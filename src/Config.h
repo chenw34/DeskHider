@@ -37,6 +37,10 @@ enum class IdleInputMode : int {
     Buttons = 1,  // 仅鼠标按键、滚轮与键盘按下，忽略鼠标移动
 };
 
+inline constexpr UINT kDefaultMouseDoubleClickMs = 250;
+inline constexpr UINT kMinMouseDoubleClickMs = 50;
+inline constexpr UINT kMaxMouseDoubleClickMs = 500;
+
 struct AppConfig {
     CoreConfig core;
     TaskbarMode taskbarMode = TaskbarMode::Full;
@@ -46,6 +50,7 @@ struct AppConfig {
     ToggleTarget toggleTarget = ToggleTarget::Both;
     MouseTrigger mouseDoubleTrigger = MouseTrigger::None;  // 双击鼠标触发键（与单击可同键，默认不使用）
     ToggleTarget doubleClickTarget = ToggleTarget::Icons;   // 双击目标仅 Icons / Taskbar / Both
+    UINT mouseDoubleClickMs = kDefaultMouseDoubleClickMs;  // 同键单击+双击判定间隔（毫秒）
     HotkeySpec hkToggleAll;
     HotkeySpec hkToggleIcons;
     HotkeySpec hkToggleTaskbar;

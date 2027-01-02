@@ -53,6 +53,7 @@ enum : int {
     IDC_HINT_ORDER = 2050,
     IDC_HINT_SYSTEM,
     IDC_CHK_RECOVERY_TASK,
+    IDC_EDIT_DBLCLICK_MS,
 };
 
 // 96 DPI 下的逻辑尺寸；实际创建时按目标显示器 DPI 等比缩放
@@ -71,6 +72,9 @@ constexpr COLORREF kColorAccentHover = RGB(29, 78, 216);
 constexpr COLORREF kColorNeutral = RGB(209, 213, 219);
 constexpr COLORREF kColorControlBg = RGB(249, 250, 251);
 constexpr COLORREF kColorTrackOff = RGB(199, 203, 209);
+constexpr COLORREF kColorDanger = RGB(185, 28, 28);
+constexpr wchar_t kHintTriggerDefault[] =
+    L"快捷键与鼠标按键可同时生效（至少 Ctrl 或 Alt）；循环四步须各出现一次。";
 
 bool g_gdiplusActive = false;
 
@@ -113,6 +117,7 @@ struct Ctx {
     AppConfig* out = nullptr;
     const SettingsDialogCallbacks* callbacks = nullptr;
     bool ok = false;
+    bool hotkeyError = false;
     HWND hwnd = nullptr;
     HWND tooltip = nullptr;
     HFONT font = nullptr;
@@ -135,6 +140,7 @@ struct Ctx {
     HWND lblTarget = nullptr;
     HWND lblDoubleMouse = nullptr;
     HWND lblDoubleTarget = nullptr;
+    HWND lblDoubleMs = nullptr;
     HWND lblOrder = nullptr;
     HWND arrow1 = nullptr;
     HWND arrow2 = nullptr;
@@ -191,8 +197,8 @@ void ApplyInputRegion(const Ctx& c, HWND ctl);
 bool IsFrameInputId(int id);
 
 bool IsFrameInputId(int id) {
-    return id == IDC_EDIT_IDLE_MIN || id == IDC_EDIT_IDLE_SEC || id == IDC_HK_TRIGGER || id == IDC_HK_ALL ||
-           id == IDC_HK_ICONS || id == IDC_HK_TASKBAR;
+    return id == IDC_EDIT_IDLE_MIN || id == IDC_EDIT_IDLE_SEC || id == IDC_EDIT_DBLCLICK_MS || id == IDC_HK_TRIGGER ||
+           id == IDC_HK_ALL || id == IDC_HK_ICONS || id == IDC_HK_TASKBAR;
 }
 
 // 普通按钮、复选框与开关用 BS_OWNERDRAW 自绘；输入类控件保留原生编辑/下拉行为，外框另行绘制
@@ -278,6 +284,24 @@ void AlignCombo(Ctx& c, int id, int centerY) {
     MoveWindow(ctl, x, S(c, centerY) - h / 2, w, h, TRUE);
 }
 
+// 让编辑框外框与同排下拉框上下边缘完全一致，避免不同 DPI 下高度观感不协调
+void AlignEditToCombo(const Ctx& c, int editId, int comboId) {
+    HWND edit = GetDlgItem(c.hwnd, editId);
+    HWND combo = GetDlgItem(c.hwnd, comboId);
+    if (!edit || !combo) return;
+    RECT re{}, rc{};
+    if (!GetWindowRect(edit, &re) || !GetWindowRect(combo, &rc)) return;
+    POINT origin{0, 0};
+    ClientToScreen(c.hwnd, &origin);
+    const int padY = S(c, 3);
+    const int x = re.left - origin.x;
+    const int w = re.right - re.left;
+    const int top = rc.top - origin.y;
+    const int h = rc.bottom - rc.top;
+    if (h <= padY * 2 + 2) return;
+    MoveWindow(edit, x, top + padY, w, h - padY * 2, TRUE);
+}
+
 HFONT CreateUiFont(UINT dpi, bool bold) {
     NONCLIENTMETRICSW ncm{sizeof(ncm)};
     if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) return nullptr;
@@ -341,20 +365,20 @@ void BuildControls(Ctx& c) {
     SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"仅隐藏 / 显示任务栏"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET, CB_ADDSTRING, 0,
                         reinterpret_cast<LPARAM>(L"循环隐藏：按下方顺序循环切换"));
-    c.lblDoubleMouse = Add(c, L"STATIC", L"双击按键：", 0, 0, 40, 324, 76, 18);
-    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_MOUSE_DOUBLE, 124, 314, 130, 200);
+    c.lblDoubleMouse = Add(c, L"STATIC", L"双击按键：", 0, 0, 40, 324, 68, 18);
+    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_MOUSE_DOUBLE, 112, 314, 144, 200);
     SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"不使用"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"中键"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"X1（后退侧键）"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"X2（前进侧键）"));
-    c.lblDoubleTarget = Add(c, L"STATIC", L"双击时切换：", 0, 0, 316, 324, 86, 18);
-    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_TARGET_DOUBLE, 410, 314, 190, 200);
-    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0,
-                        reinterpret_cast<LPARAM>(L"仅隐藏 / 显示桌面图标"));
-    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0,
-                        reinterpret_cast<LPARAM>(L"仅隐藏 / 显示任务栏"));
-    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0,
-                        reinterpret_cast<LPARAM>(L"隐藏 / 显示图标和任务栏"));
+    c.lblDoubleTarget = Add(c, L"STATIC", L"双击时切换：", 0, 0, 264, 324, 80, 18);
+    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_TARGET_DOUBLE, 350, 314, 126, 200);
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"桌面图标"));
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"任务栏"));
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"图标和任务栏"));
+    c.lblDoubleMs = Add(c, L"STATIC", L"间隔：", 0, 0, 486, 324, 42, 18);
+    Add(c, L"EDIT", L"", WS_TABSTOP | ES_NUMBER | ES_CENTER, IDC_EDIT_DBLCLICK_MS, 534, 319, 50, 28);
+    Add(c, L"STATIC", L"ms", 0, 0, 590, 324, 24, 18);
     c.lblOrder = Add(c, L"STATIC", L"循环顺序：", 0, 0, 40, 352, 64, 18);
     {
         static const wchar_t* const kOrderItems[4] = {L"图标", L"任务栏", L"全部隐藏", L"全部显示"};
@@ -370,8 +394,7 @@ void BuildControls(Ctx& c) {
         c.arrow2 = Add(c, L"STATIC", L"→", 0, 0, 348, 352, 16, 18);
         c.arrow3 = Add(c, L"STATIC", L"→", 0, 0, 476, 352, 16, 18);
     }
-    Add(c, L"STATIC", L"快捷键与鼠标按键可同时生效（至少 Ctrl 或 Alt）；循环四步须各出现一次。", SS_NOTIFY,
-        IDC_HINT_TRIGGER, 40, 376, 560, 16);
+    Add(c, L"STATIC", kHintTriggerDefault, SS_NOTIFY, IDC_HINT_TRIGGER, 40, 376, 560, 16);
 
     // ---- 全局快捷键 ----
     Add(c, L"STATIC", L"隐藏 / 恢复全部：", 0, 0, 40, 447, 120, 18);
@@ -402,6 +425,7 @@ void BuildControls(Ctx& c) {
     AlignCombo(c, IDC_CMB_TARGET, 303);
     AlignCombo(c, IDC_CMB_MOUSE_DOUBLE, 333);
     AlignCombo(c, IDC_CMB_TARGET_DOUBLE, 333);
+    AlignEditToCombo(c, IDC_EDIT_DBLCLICK_MS, IDC_CMB_MOUSE_DOUBLE);
     for (int i = 0; i < 4; ++i) AlignCombo(c, IDC_CMB_ORDER1 + i, 361);
 }
 
@@ -455,6 +479,7 @@ void LoadValues(Ctx& c, const AppConfig& cfg) {
     if (cfg.doubleClickTarget == ToggleTarget::Taskbar) doubleTargetSel = 1;
     else if (cfg.doubleClickTarget == ToggleTarget::Both) doubleTargetSel = 2;
     SendDlgItemMessageW(h, IDC_CMB_TARGET_DOUBLE, CB_SETCURSEL, static_cast<WPARAM>(doubleTargetSel), 0);
+    SetDlgItemInt(h, IDC_EDIT_DBLCLICK_MS, cfg.mouseDoubleClickMs, FALSE);
     for (int i = 0; i < 4; ++i) {
         SendDlgItemMessageW(h, IDC_CMB_ORDER1 + i, CB_SETCURSEL,
                             static_cast<WPARAM>(cfg.core.cycleOrder[static_cast<size_t>(i)]), 0);
@@ -498,11 +523,25 @@ void UpdateEnabled(const Ctx& c) {
     EnableWindow(c.arrow2, cycleOn);
     EnableWindow(c.arrow3, cycleOn);
 
+    const LRESULT singleSel = SendDlgItemMessageW(h, IDC_CMB_MOUSE, CB_GETCURSEL, 0, 0);
     const LRESULT doubleSel = SendDlgItemMessageW(h, IDC_CMB_MOUSE_DOUBLE, CB_GETCURSEL, 0, 0);
     const BOOL doubleOn = doubleSel > 0;
     EnableWindow(GetDlgItem(h, IDC_CMB_TARGET_DOUBLE), doubleOn);
     EnableWindow(c.lblDoubleTarget, doubleOn);
+    const BOOL sameKeyOn = doubleOn && singleSel == doubleSel;
+    EnableWindow(GetDlgItem(h, IDC_EDIT_DBLCLICK_MS), sameKeyOn);
+    EnableWindow(c.lblDoubleMs, sameKeyOn);
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+void ShowHotkeyHint(Ctx& c, const std::wstring& text, bool error) {
+    c.hotkeyError = error;
+    SetDlgItemTextW(c.hwnd, IDC_HINT_TRIGGER, text.c_str());
+    InvalidateRect(GetDlgItem(c.hwnd, IDC_HINT_TRIGGER), nullptr, TRUE);
+}
+
+bool IsHotkeyEditId(int id) {
+    return id == IDC_HK_TRIGGER || id == IDC_HK_ALL || id == IDC_HK_ICONS || id == IDC_HK_TASKBAR;
 }
 
 bool ReadAndValidate(Ctx& c) {
@@ -528,6 +567,13 @@ bool ReadAndValidate(Ctx& c) {
         MessageBoxW(h, L"“无操作时间”请填写 0–1440 分、0–59 秒，且总时长至少 1 秒。", L"DeskHider",
                     MB_ICONWARNING | MB_OK);
         SetFocus(GetDlgItem(h, IDC_EDIT_IDLE_MIN));
+        return false;
+    }
+    UINT doubleClickMs = 0;
+    if (!readNum(IDC_EDIT_DBLCLICK_MS, doubleClickMs) || doubleClickMs < kMinMouseDoubleClickMs ||
+        doubleClickMs > kMaxMouseDoubleClickMs) {
+        MessageBoxW(h, L"“双击判定间隔”请填写 50–500 毫秒。", L"DeskHider", MB_ICONWARNING | MB_OK);
+        SetFocus(GetDlgItem(h, IDC_EDIT_DBLCLICK_MS));
         return false;
     }
 
@@ -610,6 +656,7 @@ bool ReadAndValidate(Ctx& c) {
     cfg.hkToggleAll = hkAll;
     cfg.hkToggleIcons = hkIcons;
     cfg.hkToggleTaskbar = hkTaskbar;
+    cfg.mouseDoubleClickMs = doubleClickMs;
     cfg.recoveryTask = IsChecked(c, IDC_CHK_RECOVERY_TASK);
 
     *c.out = cfg;
@@ -785,7 +832,7 @@ void PaintComboControl(const Ctx& c, const InputState& st, HWND hwnd, HDC dc) {
 
 // 编辑框与热键框的圆角底框：画在父窗口客户区内、控件窗口下方，控件自身用圆角区域裁掉方角
 void PaintInputFrames(const Ctx& c, HDC mem) {
-    static const int kInputIds[] = {IDC_EDIT_IDLE_MIN, IDC_EDIT_IDLE_SEC, IDC_HK_TRIGGER,
+    static const int kInputIds[] = {IDC_EDIT_IDLE_MIN, IDC_EDIT_IDLE_SEC, IDC_EDIT_DBLCLICK_MS, IDC_HK_TRIGGER,
                                     IDC_HK_ALL,         IDC_HK_ICONS,      IDC_HK_TASKBAR};
     for (const int id : kInputIds) {
         const HWND ctl = GetDlgItem(c.hwnd, id);
@@ -1026,7 +1073,9 @@ void CreateTooltips(Ctx& c) {
                L"在框内直接录制键盘快捷键，清空即取消绑定；快捷键至少包含 Ctrl 或 Alt，Shift 可附加。可与鼠标按键同时生效。");
     AddTooltip(c, IDC_CMB_MOUSE, L"按下一次触发切换；可与键盘快捷键同时生效，也可与双击按键组合使用。");
     AddTooltip(c, IDC_CMB_MOUSE_DOUBLE,
-               L"双击按两次按下间隔判定：同键同时设置单击和双击时上限约 0.18 秒（另留 20ms 调度缓冲），仅双击键沿用系统双击时间；位置容差至少 ±12 像素。同键单击会等待双击判定后执行，双击按键的单击不会传给其他应用。");
+               L"双击按两次按下间隔判定：同键同时设置单击和双击时使用右侧“间隔”设置值（默认 250ms，范围 50–500ms，实际不超过系统双击时间，另留 20ms 调度缓冲）；仅双击键沿用系统双击时间；位置容差至少 ±12 像素。同键单击会等待双击判定后执行，双击按键的单击不会传给其他应用。");
+    AddTooltip(c, IDC_EDIT_DBLCLICK_MS,
+               L"同键同时设置单击和双击时的双击判定间隔，单位毫秒；默认 250ms，范围 50–500ms，实际判定不超过系统双击时间。待结算单击会在此间隔后再加 20ms 调度缓冲后执行。");
     AddTooltip(c, IDC_HINT_TRIGGER, L"每次按下按循环顺序切换；四个步骤须各出现一次（不能重复）。");
     AddTooltip(c, IDC_HINT_HK, L"应急恢复快捷键固定为 Ctrl+Alt+Shift+D，不可修改，用于主程序异常或被强杀后恢复桌面。");
     AddTooltip(c, IDC_HINT_SYSTEM, L"配置、日志与崩溃转储位于 %APPDATA%\\DeskHider；GitHub Release 附件可核对 SHA256。");
@@ -1065,6 +1114,19 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 if (id == IDOK && code == BN_CLICKED) {
                     if (ReadAndValidate(*ctx)) {
+                        if (ctx->callbacks && ctx->callbacks->probeHotkeys) {
+                            const std::vector<std::wstring> failed = ctx->callbacks->probeHotkeys(*ctx->out);
+                            if (!failed.empty()) {
+                                std::wstring names;
+                                for (size_t i = 0; i < failed.size(); ++i) {
+                                    if (i > 0) names += L"、";
+                                    names += failed[i];
+                                }
+                                ShowHotkeyHint(*ctx, L"快捷键注册失败（可能已被其他程序占用）：" + names + L"，请修改后重试。",
+                                               true);
+                                return 0;
+                            }
+                        }
                         if (ctx->callbacks && ctx->callbacks->setAutoStart) {
                             const bool want = IsChecked(*ctx, IDC_CHK_AUTOSTART);
                             if (!ctx->callbacks->setAutoStart(want)) {
@@ -1113,7 +1175,12 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     UpdateEnabled(*ctx);
                     return 0;
                 }
-                if (id == IDC_HK_TRIGGER && (code == EN_CHANGE || code == EN_KILLFOCUS)) {
+                if (IsHotkeyEditId(id) && code == EN_CHANGE) {
+                    if (ctx->hotkeyError) ShowHotkeyHint(*ctx, kHintTriggerDefault, false);
+                    if (id == IDC_HK_TRIGGER) UpdateEnabled(*ctx);
+                    return 0;
+                }
+                if (id == IDC_HK_TRIGGER && code == EN_KILLFOCUS) {
                     UpdateEnabled(*ctx);
                     return 0;
                 }
@@ -1190,7 +1257,9 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                                                         : GetSysColorBrush(COLOR_BTNFACE));
                 }
                 SetBkMode(hdc, TRANSPARENT);
-                if (!IsWindowEnabled(ctl)) {
+                if (id == IDC_HINT_TRIGGER && ctx->hotkeyError) {
+                    SetTextColor(hdc, kColorDanger);
+                } else if (!IsWindowEnabled(ctl)) {
                     SetTextColor(hdc, kColorDisabled);
                 } else if (IsHintId(id)) {
                     SetTextColor(hdc, kColorMuted);

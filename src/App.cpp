@@ -148,6 +148,7 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
     hooks::Install(hwnd_);
     hooks::SetMouseTrigger(cfg_.mouseTrigger);
     hooks::SetMouseDoubleTrigger(cfg_.mouseDoubleTrigger);
+    hooks::SetMouseDoubleClickMs(cfg_.mouseDoubleClickMs);
     hooks::SetIdleInputMode(cfg_.idleInput);
     guardFailed_ = !shell::InstallTaskbarGuard();
     RefreshProtectionState();
@@ -541,6 +542,7 @@ void App::OpenSettings() {
     callbacks.setAutoStart = [](bool enabled) { return shell::AutoStartSet(enabled); };
     callbacks.openLogFolder = [this]() { OpenLogFolder(); };
     callbacks.showAbout = [this](HWND dialog) { ShowAbout(dialog); };
+    callbacks.probeHotkeys = [this](const AppConfig& candidate) { return ProbeHotkeys(candidate); };
     const bool ok = ShowSettingsDialog(hInst_, hwnd_, cfg_, edited, callbacks);
     settingsDialog_ = nullptr;
     if (updateDialog_ && !IsWindow(updateDialog_)) updateDialog_ = nullptr;
@@ -555,6 +557,7 @@ void App::OpenSettings() {
         core_.SetConfig(GetTickCount64(), cfg_.core);
         hooks::SetMouseTrigger(cfg_.mouseTrigger);
         hooks::SetMouseDoubleTrigger(cfg_.mouseDoubleTrigger);
+        hooks::SetMouseDoubleClickMs(cfg_.mouseDoubleClickMs);
         hooks::SetIdleInputMode(cfg_.idleInput);
         RegisterHotkeys();
         const bool taskOk = watchdog::SyncRecoveryTask(cfg_.recoveryTask);
@@ -597,6 +600,27 @@ void App::RegisterHotkeys() {
     reg(HK_ICONS, cfg_.hkToggleIcons, true);
     reg(HK_TASKBAR, cfg_.hkToggleTaskbar, true);
     reg(HK_TRIGGER, cfg_.hkTrigger, true);
+}
+
+std::vector<std::wstring> App::ProbeHotkeys(const AppConfig& candidate) {
+    std::vector<std::wstring> failed;
+    if (!hwnd_) return failed;
+    // 暂时注销当前热键，按最终配置逐个试注册；无论结果如何都恢复当前生效配置
+    UnregisterHotkeys();
+    auto probe = [&](int id, const HotkeySpec& hk) {
+        if (hk.Empty()) return;
+        if (RegisterHotKey(hwnd_, id, hk.mods | MOD_NOREPEAT, hk.vk)) {
+            UnregisterHotKey(hwnd_, id);
+        } else {
+            failed.push_back(FormatHotkey(hk));
+        }
+    };
+    probe(HK_ALL, candidate.hkToggleAll);
+    probe(HK_ICONS, candidate.hkToggleIcons);
+    probe(HK_TASKBAR, candidate.hkToggleTaskbar);
+    probe(HK_TRIGGER, candidate.hkTrigger);
+    RegisterHotkeys();
+    return failed;
 }
 
 void App::UnregisterHotkeys() {

@@ -222,6 +222,7 @@ AppConfig DefaultConfig() {
     cfg.toggleTarget = ToggleTarget::Both;
     cfg.mouseDoubleTrigger = MouseTrigger::None;
     cfg.doubleClickTarget = ToggleTarget::Icons;
+    cfg.mouseDoubleClickMs = kDefaultMouseDoubleClickMs;
     ParseHotkey(L"Ctrl+Alt+X", cfg.hkTrigger);
     ParseHotkey(L"Ctrl+Alt+D", cfg.hkToggleAll);
     ParseHotkey(L"Ctrl+Alt+I", cfg.hkToggleIcons);
@@ -395,6 +396,14 @@ void LoadConfig(AppConfig& cfg) {
     const std::wstring doubleTargetText =
         ToLower(Trim(ReadString(path, L"General", L"TriggerDoubleTarget", L"icons")));
     cfg.doubleClickTarget = DoubleClickTargetFromToken(doubleTargetText);
+    const int doubleClickMs = ReadInt(path, L"General", L"TriggerDoubleClickMs",
+                                     static_cast<int>(kDefaultMouseDoubleClickMs));
+    if (doubleClickMs < static_cast<int>(kMinMouseDoubleClickMs) ||
+        doubleClickMs > static_cast<int>(kMaxMouseDoubleClickMs)) {
+        cfg.mouseDoubleClickMs = kDefaultMouseDoubleClickMs;
+    } else {
+        cfg.mouseDoubleClickMs = static_cast<UINT>(doubleClickMs);
+    }
 
     // 触发快捷键：旧配置（存在 MouseX2* 键）缺少 Trigger 时给默认值，旧配置关闭过 X2 的保持不启用；
     // 新配置缺少该键视为用户手动删除了整行，按不绑定处理。值非法时与其他热键一致回退默认值。
@@ -452,6 +461,7 @@ bool SaveConfig(const AppConfig& cfg) {
     put(L"General", L"TriggerMouse", MouseTriggerToken(cfg.mouseTrigger));
     put(L"General", L"TriggerMouseDouble", MouseTriggerToken(cfg.mouseDoubleTrigger));
     put(L"General", L"TriggerDoubleTarget", DoubleClickTargetToken(cfg.doubleClickTarget));
+    putInt(L"General", L"TriggerDoubleClickMs", static_cast<int>(cfg.mouseDoubleClickMs));
     WritePrivateProfileStringW(L"General", L"MouseX2", nullptr, tmp.c_str());
     WritePrivateProfileStringW(L"General", L"MouseX2Target", nullptr, tmp.c_str());
     WritePrivateProfileStringW(L"General", L"MouseX2CycleOrder", nullptr, tmp.c_str());
