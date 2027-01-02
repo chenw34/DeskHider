@@ -763,6 +763,7 @@ static void TestDefaultConfig() {
     CHECK(FormatHotkey(cfg.hkToggleAll) == L"Ctrl+Alt+D");
     CHECK(FormatHotkey(cfg.hkToggleIcons) == L"Ctrl+Alt+I");
     CHECK(FormatHotkey(cfg.hkToggleTaskbar) == L"Ctrl+Alt+T");
+    CHECK(cfg.recoveryTask);
 }
 
 static std::wstring ReadIniRaw(const std::wstring& path, const wchar_t* section, const wchar_t* key) {
@@ -800,6 +801,7 @@ static void TestConfigIo() {
     cfg.mouseTrigger = MouseTrigger::Back;
     cfg.mouseDoubleTrigger = MouseTrigger::Forward;
     cfg.doubleClickTarget = ToggleTarget::Taskbar;
+    cfg.recoveryTask = false;
     const std::array<CycleStep, 4> order{CycleStep::Taskbar, CycleStep::Show, CycleStep::Icons, CycleStep::Both};
     cfg.core.cycleOrder = order;
     ParseHotkey(L"Ctrl+Shift+Q", cfg.hkTrigger);
@@ -817,6 +819,7 @@ static void TestConfigIo() {
     CHECK(loaded.doubleClickTarget == ToggleTarget::Taskbar);
     CHECK(loaded.core.cycleOrder == order);
     CHECK(loaded.hkTrigger == cfg.hkTrigger);
+    CHECK(!loaded.recoveryTask);
 
     // 2) 旧配置迁移：MouseX2* 存在且无新键，开启 X2 时迁移为 Trigger=Ctrl+Alt+X / TriggerMouse=x2，
     //    保存后旧键被删除

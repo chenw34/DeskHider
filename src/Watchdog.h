@@ -8,5 +8,9 @@ namespace watchdog {
 
 bool StartForCurrentProcess();
 int Run(DWORD parentPid);
+// 定时兜底：只在状态日志归属的主进程已退出时恢复桌面，无残留状态时静默返回。
+int RecoverIfNeeded();
+// 注册 / 移除当前用户的每分钟恢复计划任务；成功或已处于目标状态返回 true。
+bool SyncRecoveryTask(bool enabled);
 
 }  // namespace watchdog

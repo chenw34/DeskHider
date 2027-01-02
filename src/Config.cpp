@@ -412,6 +412,7 @@ void LoadConfig(AppConfig& cfg) {
     cfg.hkToggleAll = ReadHotkey(path, L"ToggleAll", L"Ctrl+Alt+D");
     cfg.hkToggleIcons = ReadHotkey(path, L"ToggleIcons", L"Ctrl+Alt+I");
     cfg.hkToggleTaskbar = ReadHotkey(path, L"ToggleTaskbar", L"Ctrl+Alt+T");
+    cfg.recoveryTask = ReadInt(path, L"General", L"RecoveryTask", 1) != 0;
 
     // 旧配置：立即按新键名重写一次完成迁移
     if (hasLegacyMouseKeys) SaveConfig(cfg);
@@ -437,6 +438,7 @@ bool SaveConfig(const AppConfig& cfg) {
     putInt(L"General", L"SkipFullscreen", cfg.core.skipFullscreen ? 1 : 0);
     putInt(L"General", L"SkipWhenScreenCovered", cfg.core.skipWhenScreenCovered ? 1 : 0);
     putInt(L"General", L"HideCursor", cfg.core.hideCursor ? 1 : 0);
+    putInt(L"General", L"RecoveryTask", cfg.recoveryTask ? 1 : 0);
     // 迁移到新键名后删除旧键，避免两处取值不一致
     WritePrivateProfileStringW(L"General", L"HideCursorOnIdle", nullptr, tmp.c_str());
     put(L"General", L"TaskbarHideMode", cfg.taskbarMode == TaskbarMode::AutoHide ? L"autohide" : L"full");

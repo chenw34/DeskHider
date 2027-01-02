@@ -49,6 +49,7 @@ struct AppConfig {
     HotkeySpec hkToggleAll;
     HotkeySpec hkToggleIcons;
     HotkeySpec hkToggleTaskbar;
+    bool recoveryTask = true;  // 注册当前用户每分钟计划任务，主进程与守护进程同时退出时兜底恢复
     bool noTray = false;  // 仅命令行，不写盘
 };
 

@@ -116,6 +116,7 @@ void ShowUsage() {
         L"  --no-tray          不显示托盘图标\n"
         L"  --settings         启动后直接打开设置窗口\n"
         L"  --restore          恢复图标、任务栏、自动隐藏设置与光标（有运行实例时转发，无实例时直接恢复残留状态）\n"
+        L"  --recover-if-needed  定时任务内部使用：主进程已退出且存在残留状态日志时恢复桌面\n"
         L"  --toggle-icons     切换桌面图标显示 / 隐藏\n"
         L"  --toggle-taskbar   切换任务栏显示 / 隐藏\n"
         L"  --toggle-full      切换全部（图标 + 任务栏）显示 / 隐藏\n"
@@ -152,6 +153,7 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     DWORD watchdogPid = 0;
     DWORD applyUpdatePid = 0;
     bool applyUpdateRequested = false;
+    bool recoverIfNeeded = false;
     std::wstring applyUpdateTarget;
     std::wstring applyUpdateNewExe;
     int argc = 0;
@@ -177,6 +179,8 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 wchar_t* end = nullptr;
                 const unsigned long pid = wcstoul(argv[++i], &end, 10);
                 if (end != argv[i] && *end == L'\0' && pid != 0) watchdogPid = static_cast<DWORD>(pid);
+            } else if (a == L"--recover-if-needed") {
+                recoverIfNeeded = true;
             } else if (a == L"--no-tray") {
                 noTray = true;
             } else if (a == L"--settings") {
@@ -204,6 +208,8 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         LocalFree(argv);
     }
 
+    // 定时计划任务兜底：无窗口、不进入单实例互斥，只在主进程已退出且存在残留状态日志时恢复
+    if (recoverIfNeeded) return watchdog::RecoverIfNeeded();
     // 更新助手模式：不进入单实例互斥，等待旧主进程退出后替换 exe 并启动新版本
     // 只要出现 --apply-update 就进入助手流程，参数缺失或非法由 updater::Run 校验并报错
     if (applyUpdateRequested) {
@@ -264,6 +270,9 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     logger::Info(L"Main started: pid=%lu action=%d noTray=%d", GetCurrentProcessId(), action, noTray ? 1 : 0);
     // 主进程就绪后拉起守护进程：主进程被强杀 / 崩溃后由守护进程按状态日志恢复桌面
     watchdog::StartForCurrentProcess();
+    if (!watchdog::SyncRecoveryTask(cfg.recoveryTask)) {
+        logger::Warn(L"Recovery scheduled task is not active; watchdog recovery still applies");
+    }
     if (action == kCliSettings) app.RequestCliAction(kCliSettings);
     const int rc = app.Run();
     logger::Info(L"Main exited: code=%d", rc);

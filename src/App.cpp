@@ -17,6 +17,7 @@
 #include "Shell.h"
 #include "Updater.h"
 #include "Version.h"
+#include "Watchdog.h"
 
 namespace {
 
@@ -556,8 +557,13 @@ void App::OpenSettings() {
         hooks::SetMouseDoubleTrigger(cfg_.mouseDoubleTrigger);
         hooks::SetIdleInputMode(cfg_.idleInput);
         RegisterHotkeys();
+        const bool taskOk = watchdog::SyncRecoveryTask(cfg_.recoveryTask);
         if (!saved && !noTray_) NotifyBalloon(L"DeskHider", L"配置保存失败，本次设置仅在当前运行期间生效。");
         if (!saved) logger::Error(L"Failed to save config after settings dialog");
+        if (!taskOk) {
+            logger::Warn(L"Failed to apply recovery task setting after settings dialog");
+            if (!noTray_) NotifyBalloon(L"DeskHider", L"崩溃自动恢复计划任务设置失败，请检查当前用户权限或安全软件拦截。");
+        }
     }
     // 恢复调用前的暂停状态；若之前未暂停，会重置空闲基准，避免刚关窗口就立刻隐藏
     core_.SetPaused(GetTickCount64(), wasPaused);

@@ -52,6 +52,7 @@ enum : int {
     IDC_CMB_ORDER4,
     IDC_HINT_ORDER = 2050,
     IDC_HINT_SYSTEM,
+    IDC_CHK_RECOVERY_TASK,
 };
 
 // 96 DPI 下的逻辑尺寸；实际创建时按目标显示器 DPI 等比缩放
@@ -151,7 +152,8 @@ void SetChecked(Ctx& c, int id, bool on) { c.checked[id] = on; }
 
 bool IsCheckId(int id) {
     return id == IDC_CHK_ENABLE || id == IDC_CHK_ICONS || id == IDC_CHK_TASKBAR || id == IDC_CHK_SKIPFS ||
-           id == IDC_CHK_SKIPCOVER || id == IDC_CHK_HIDECURSOR || id == IDC_CHK_AUTOSTART;
+           id == IDC_CHK_SKIPCOVER || id == IDC_CHK_HIDECURSOR || id == IDC_CHK_AUTOSTART ||
+           id == IDC_CHK_RECOVERY_TASK;
 }
 
 bool IsPushButtonId(int id) {
@@ -389,6 +391,7 @@ void BuildControls(Ctx& c) {
 
     // ---- 底部操作栏 ----
     AddPush(c, IDC_BTN_DEFAULTS, L"恢复默认", 20, 614, 100, 32);
+    AddCheck(c, IDC_CHK_RECOVERY_TASK, L"崩溃自动恢复（每分钟计划任务）", 132, 618, 280, 24);
     AddPush(c, IDCANCEL, L"取消", 424, 614, 88, 32);
     AddPush(c, IDOK, L"确定", 524, 614, 96, 32);
 
@@ -461,6 +464,7 @@ void LoadValues(Ctx& c, const AppConfig& cfg) {
     WriteHotkeyControl(h, IDC_HK_TASKBAR, cfg.hkToggleTaskbar);
     const bool autoStart = c.callbacks && c.callbacks->isAutoStartEnabled && c.callbacks->isAutoStartEnabled();
     SetChecked(c, IDC_CHK_AUTOSTART, autoStart);
+    SetChecked(c, IDC_CHK_RECOVERY_TASK, cfg.recoveryTask);
 }
 
 // 未启用对应功能时，把依赖它的控件置灰，避免误以为设置生效
@@ -606,6 +610,7 @@ bool ReadAndValidate(Ctx& c) {
     cfg.hkToggleAll = hkAll;
     cfg.hkToggleIcons = hkIcons;
     cfg.hkToggleTaskbar = hkTaskbar;
+    cfg.recoveryTask = IsChecked(c, IDC_CHK_RECOVERY_TASK);
 
     *c.out = cfg;
     return true;
@@ -892,7 +897,8 @@ void DrawCheckLike(const Ctx& c, const DRAWITEMSTRUCT& dis, bool toggle) {
     const bool disabled = (dis.itemState & ODS_DISABLED) != 0;
     const COLORREF textColor = disabled ? kColorDisabled : kColorText;
     RECT rc = dis.rcItem;
-    HBRUSH card = c.cardBrush ? c.cardBrush : GetSysColorBrush(COLOR_WINDOW);
+    HBRUSH card = (dis.CtlID == IDC_CHK_RECOVERY_TASK && c.pageBrush) ? c.pageBrush
+                                                                       : (c.cardBrush ? c.cardBrush : GetSysColorBrush(COLOR_WINDOW));
     FillRect(dis.hDC, &rc, card);
 
     int textOffset = 0;
@@ -1024,6 +1030,8 @@ void CreateTooltips(Ctx& c) {
     AddTooltip(c, IDC_HINT_TRIGGER, L"每次按下按循环顺序切换；四个步骤须各出现一次（不能重复）。");
     AddTooltip(c, IDC_HINT_HK, L"应急恢复快捷键固定为 Ctrl+Alt+Shift+D，不可修改，用于主程序异常或被强杀后恢复桌面。");
     AddTooltip(c, IDC_HINT_SYSTEM, L"配置、日志与崩溃转储位于 %APPDATA%\\DeskHider；GitHub Release 附件可核对 SHA256。");
+    AddTooltip(c, IDC_CHK_RECOVERY_TASK,
+               L"开启后注册当前用户计划任务，每分钟检查一次残留状态日志；若主进程与守护进程已退出且桌面仍被隐藏，将自动恢复图标、任务栏和鼠标光标。");
 }
 
 void ClearDialogFocus(HWND hwnd) {
