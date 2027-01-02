@@ -174,13 +174,14 @@ DeskHider/
 ├─ .github/workflows/
 │  ├─ ci.yml               # 推送 / PR：构建 + 单元测试
 │  └─ release.yml          # 推送 v* 标签：构建、打包并创建 GitHub Release
-├─ CMakeLists.txt          # 构建定义（主程序 + 单元测试，含版本号）
+├─ CMakeLists.txt          # 构建定义（主程序 + 测试构建 + 单元测试 + E2E，含版本号）
 ├─ build.ps1               # 一键构建脚本
+├─ scripts/run-e2e.ps1     # 构建并运行单元测试与真实桌面 E2E 测试
 ├─ DeskHider.manifest      # 应用清单：Common Controls v6 视觉样式、Per-Monitor V2 DPI、asInvoker
 ├─ resource.rc.in          # 资源模板（图标 + 清单 + 版本信息）
 ├─ assets/icon.ico         # 程序图标（tools/gen_icon.py 生成）
 ├─ docs/settings-preview.png # 设置窗口预览图
-├─ docs/releases/v0.5.2.md   # 对应版本的 GitHub Release 更新说明
+├─ docs/releases/v0.5.3.md   # 对应版本的 GitHub Release 更新说明
 ├─ tools/gen_icon.py       # 图标生成脚本（纯标准库）
 ├─ src/
 │  ├─ main.cpp             # 入口：DPI、命令行解析、版本输出、单实例与指令转发
@@ -197,7 +198,10 @@ DeskHider/
 │  ├─ Updater.h/.cpp       # 便携版 --apply-update 自替换助手与回滚、旧文件清理
 │  ├─ Coverage.h           # 纯几何工具：判断多个矩形并集是否完整覆盖目标区域（可单测）
 │  └─ SettingsDialog.h/.cpp# Win32 设置窗口（DPI 缩放、按工作区自适应、主题控件、热键录制）
-└─ tests/core_tests.cpp    # 状态机 + 热键解析 + 精确定时单元测试
+└─ tests/
+   ├─ core_tests.cpp       # 状态机 + 热键解析 + 精确定时单元测试
+   ├─ e2e/                 # Win32 真实桌面 E2E 测试器
+   └─ fixtures/            # E2E 窗口夹具（全屏 / 最大化 / 分屏铺满覆盖）
 ```
 
 ## 测试
@@ -206,12 +210,13 @@ DeskHider/
 - `build.ps1` 会在编译与单测通过后检查是否有运行中的 DeskHider，若 `dist\DeskHider.exe` 被占用会提示先执行 `DeskHider.exe --exit` 再重试，不会静默失败。
 - 手工集成验证（已在 Windows 10 22H2 build 19045 x64 上实测通过，显示器 150% 缩放）：`--toggle-icons` / `--toggle-taskbar` / `--toggle-full` / `--restore` / `--exit` 的图标与任务栏可见性变化；1–2 秒空闲自动隐藏（临时打点日志确认在最后一次真实输入后整点触发，定时误差 < 30 ms）；注入的鼠标移动不会唤醒（免疫伪输入）；空闲自动隐藏时光标隐藏——`GetIconInfo` 核对光标由 32×32 彩色箭头变为无彩色掩码的空白光标，`--restore` 与 `--exit` 后恢复 32×32 彩色箭头；`autohide` 模式下系统自动隐藏生效并在恢复后还原；设置窗口截图核对：150% 缩放下布局按 DPI 等比放大、微软雅黑 UI 字体清晰、控件为 Common Controls v6 主题样式、文字无截断，“无操作时间”显示为 `1 分 0 秒`、循环顺序默认读数为 `0,2,1,3`（图标、全部隐藏、任务栏、全部显示），控件数量为 3 热键 / 6 下拉框 / 2 编辑框 / 12 按钮；退出后图标、任务栏与光标均恢复、进程退出。
 - 内存实测（Windows 10 19045，与改版前对比）：改版前空闲工作集 14,320 KB / 私有 2,392 KB；启用清单 + 主题控件 + 新设置窗口后空闲工作集 9,476 KB / 私有 2,256 KB / 句柄 132（不升反降）；打开设置窗口时工作集约 13,980 KB / 私有 3,060 KB（临时 +4.5 MB 工作集 / +0.8 MB 私有，主要是窗口控件与主题绘制资源），关闭后大部分保留在进程堆中。
-- 全局热键、真实键鼠唤醒、托盘菜单、真实全屏应用下的暂停行为（仅单测覆盖核心逻辑）与设置窗口内的点击/录制交互未纳入自动化验证，需手工确认。
+- `scripts/run-e2e.ps1`：自动化端到端测试入口，构建 `DeskHider`、`DeskHiderTest`、`window_fixture`、`e2e_runner`、`core_tests`，运行 `core_tests` 后执行 14 个真实桌面 E2E 场景：自动隐藏后仅移动鼠标唤醒、`buttons` 模式忽略移动并点击唤醒、仅隐藏图标 / 仅隐藏任务栏时隐藏光标与恢复、关闭光标隐藏、手动隐藏后输入只唤醒光标并再次空闲重隐藏、手动全部隐藏、退出恢复、`autohide` 模式、全屏与分屏铺满保护、主进程崩溃后守护进程恢复、单实例、X2 单击 / 双击触发。测试使用独立临时 `APPDATA` 配置，失败日志写入 `tests/artifacts/<时间戳>/`；运行前会暂时退出正在运行的 DeskHider 并在结束后恢复，测试过程会隐藏和恢复桌面图标、任务栏与光标，需在已解锁的交互式桌面运行。可用 `-Filter <场景名片段>` 只跑部分场景。
+- 全局热键、托盘菜单、真实全屏应用下的暂停行为（仅单测覆盖核心逻辑）与设置窗口内的点击/录制交互未纳入自动化验证，需手工确认。
 
 ## 已知限制
 
 - **未签名与 SmartScreen**：发布物为绿色便携版，不提供安装程序，也未做代码签名（没有证书）；Windows SmartScreen 可能显示“未知发布者”，`SHA256SUMS.txt` 只能校验完整性，不能替代发布者签名。
-- **UIPI**：当前台焦点在管理员权限（提权）窗口时，非提权的低级钩子收不到键鼠事件，空闲计时与光标唤醒不会更新（`RegisterHotKey` 全局热键不受影响）。需要时可让 DeskHider 以管理员身份运行。
+- **UIPI**：当前台焦点在管理员权限（提权）窗口时，非提权的低级钩子收不到键鼠事件，空闲计时可能不准确；隐藏期间的唤醒会用系统最后输入时间兜底（`IdleInput=buttons` 模式除外），全局热键不受影响。需要完整检测时可让 DeskHider 以管理员身份运行。
 - **进程被强杀**：任务管理器“结束进程” / `taskkill /F` / 未处理崩溃不会运行正常清理逻辑；DeskHider 在每次修改系统外壳前先写入状态日志 `%APPDATA%\DeskHider\shell-state.ini`（隐藏图标 / 任务栏、开启系统自动隐藏及其原始状态、替换系统光标、所属主进程 PID）。正常拉起的主实例会同时运行守护进程，主进程单独被强杀或崩溃退出后由守护进程自动按状态日志恢复并删除日志；若守护进程也被一起杀掉，下次启动 DeskHider 或执行 `DeskHider.exe --restore` 仍会恢复残留状态，两者都不执行时可手动重启 `explorer.exe` 恢复。正常退出、注销、关机仍由清理流程即时恢复。
 - **彻底隐藏模式下**桌面右键菜单不可用（图标列表被隐藏），用快捷键 / 触发快捷键 / 托盘恢复即可；`autohide` 模式无此问题。
 - `autohide` 模式会临时修改系统“自动隐藏任务栏”设置，恢复 / 退出时还原启动前状态。

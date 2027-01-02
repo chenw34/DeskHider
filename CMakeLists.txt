@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(DeskHider VERSION 0.5.2 LANGUAGES CXX RC)
+project(DeskHider VERSION 0.5.3 LANGUAGES CXX RC)
 
 if(NOT WIN32)
   message(FATAL_ERROR "DeskHider 仅支持 Windows")
