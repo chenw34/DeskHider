@@ -34,6 +34,12 @@ std::string FetchLatestReleaseJson(const std::wstring& version, std::wstring& er
 
 CheckResult CheckLatestRelease(const std::wstring& currentVersion);
 
+// 主进程与 --check-update 轻量辅助进程之间传递检查结果，避免主进程加载 WinHTTP 依赖链
+bool WriteCheckResultFile(const std::wstring& path, const CheckResult& result);
+bool ReadCheckResultFile(const std::wstring& path, CheckResult& result);
+// 辅助进程入口：执行一次检查并写入结果文件，成功返回 0
+int RunCheckHelper(const std::wstring& currentVersion, const std::wstring& resultPath);
+
 // Release 下载附件名 / 地址（固定命名：DeskHider-<tag>-win64.exe、SHA256SUMS.txt）
 constexpr uint64_t kMaxUpdateExeBytes = 20ULL * 1024ULL * 1024ULL;
 std::wstring ExeAssetName(const std::wstring& tag);

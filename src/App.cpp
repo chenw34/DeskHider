@@ -801,17 +801,66 @@ bool App::CheckForUpdates(HWND dialog, bool autoCheck) {
     updateChecking_ = true;
     logger::Info(L"Update check started: automatic=%d", autoCheck ? 1 : 0);
     const HWND hwnd = hwnd_;
-    // 单次后台请求，不阻塞消息循环和输入钩子；结果通过窗口消息回到 UI 线程
+    // 由短生命周期辅助进程执行 HTTPS 检查，主进程不加载 WinHTTP 依赖链；结果通过窗口消息回到 UI 线程
     try {
-        std::thread([hwnd, autoCheck]() {
+        const std::wstring exePath = CurrentExecutablePath();
+        wchar_t tempDir[MAX_PATH] = {};
+        const DWORD tempLen = GetTempPathW(MAX_PATH, tempDir);
+        if (exePath.empty() || tempLen == 0 || tempLen >= MAX_PATH) {
+            updateChecking_ = false;
+            if (updateDialog_ == dialog) updateDialog_ = nullptr;
+            logger::Error(L"Failed to prepare update check helper");
+            return false;
+        }
+        const std::wstring resultPath = std::wstring(tempDir, tempLen) + L"DeskHider-uc-" +
+                                        std::to_wstring(GetCurrentProcessId()) + L"-" +
+                                        std::to_wstring(GetTickCount64()) + L".tmp";
+        DeleteFileW(resultPath.c_str());
+        const std::wstring cmdLine = L"\"" + exePath + L"\" --check-update \"" + resultPath + L"\"";
+        std::thread([hwnd, cmdLine, resultPath, exePath, autoCheck]() {
             update::CheckResult* result = nullptr;
-            try {
-                result = new update::CheckResult(update::CheckLatestRelease(deskhider::kVersion));
-            } catch (...) {
-                result = new (std::nothrow) update::CheckResult();
-                if (!result) return;
-                result->error = L"检查更新时发生内部错误";
+            STARTUPINFOW si{sizeof(si)};
+            PROCESS_INFORMATION pi{};
+            std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+            mutableCmd.push_back(L'\0');
+            const BOOL launched = CreateProcessW(exePath.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE,
+                                                 CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+            std::wstring failure;
+            if (!launched) {
+                failure = L"无法启动更新检查进程（错误码 " + std::to_wstring(GetLastError()) + L"）";
+            } else {
+                const DWORD wait = WaitForSingleObject(pi.hProcess, 45000);
+                if (wait == WAIT_OBJECT_0) {
+                    DWORD exitCode = 1;
+                    if (GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode == 0) {
+                        result = new (std::nothrow) update::CheckResult();
+                        if (result && update::ReadCheckResultFile(resultPath, *result)) {
+                            // 成功读取结果
+                        } else if (result) {
+                            failure = L"读取更新检查结果失败";
+                        }
+                    } else {
+                        failure = L"更新检查进程异常退出（错误码 " + std::to_wstring(exitCode) + L"）";
+                    }
+                } else {
+                    TerminateProcess(pi.hProcess, 1);
+                    WaitForSingleObject(pi.hProcess, 1000);
+                    failure = wait == WAIT_TIMEOUT ? L"检查更新超时" : L"等待更新检查进程失败";
+                }
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
             }
+            DeleteFileW(resultPath.c_str());
+            if (failure.empty() && !result) failure = L"检查更新时发生内部错误";
+            if (!failure.empty()) {
+                delete result;
+                result = new (std::nothrow) update::CheckResult();
+                if (result) {
+                    result->currentVersion = deskhider::kVersion;
+                    result->error = failure;
+                }
+            }
+            if (!result) return;
             if (!PostMessageW(hwnd, kMsgUpdateResult, autoCheck ? 1 : 0, reinterpret_cast<LPARAM>(result))) {
                 delete result;
             }

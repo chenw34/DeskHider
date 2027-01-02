@@ -154,6 +154,8 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     DWORD applyUpdatePid = 0;
     bool applyUpdateRequested = false;
     bool recoverIfNeeded = false;
+    bool checkUpdateRequested = false;
+    std::wstring checkUpdateResultPath;
     std::wstring applyUpdateTarget;
     std::wstring applyUpdateNewExe;
     int argc = 0;
@@ -179,6 +181,13 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 wchar_t* end = nullptr;
                 const unsigned long pid = wcstoul(argv[++i], &end, 10);
                 if (end != argv[i] && *end == L'\0' && pid != 0) watchdogPid = static_cast<DWORD>(pid);
+            } else if (a == L"--check-update") {
+                checkUpdateRequested = true;
+                if (i + 1 < argc) {
+                    checkUpdateResultPath = argv[++i];
+                } else {
+                    i = argc;
+                }
             } else if (a == L"--recover-if-needed") {
                 recoverIfNeeded = true;
             } else if (a == L"--no-tray") {
@@ -208,6 +217,8 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         LocalFree(argv);
     }
 
+    // 更新检查辅助进程：不进入单实例互斥，也不初始化 UI / 配置，执行一次 HTTPS 检查后写结果文件退出
+    if (checkUpdateRequested) return update::RunCheckHelper(deskhider::kVersion, checkUpdateResultPath);
     // 定时计划任务兜底：无窗口、不进入单实例互斥，只在主进程已退出且存在残留状态日志时恢复
     if (recoverIfNeeded) return watchdog::RecoverIfNeeded();
     // 更新助手模式：不进入单实例互斥，等待旧主进程退出后替换 exe 并启动新版本

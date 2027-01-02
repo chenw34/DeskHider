@@ -1035,6 +1035,34 @@ static void TestSha256AndUpdateAssets() {
     CHECK(!err.empty());
 }
 
+static void TestUpdateResultFile() {
+    using namespace update;
+    const std::wstring path = L"core_tests_update_result.tmp";
+    CheckResult in;
+    in.ok = true;
+    in.hasUpdate = true;
+    in.usedFallback = true;
+    in.currentVersion = L"0.5.3";
+    in.latestVersion = L"v0.6.0";
+    in.releaseUrl = L"https://github.com/chenw34/DeskHider/releases/tag/v0.6.0";
+    in.error = L"多行\n错误";
+    CHECK(WriteCheckResultFile(path, in));
+    CheckResult out;
+    CHECK(ReadCheckResultFile(path, out));
+    CHECK(out.ok == in.ok);
+    CHECK(out.hasUpdate == in.hasUpdate);
+    CHECK(out.usedFallback == in.usedFallback);
+    CHECK(out.currentVersion == in.currentVersion);
+    CHECK(out.latestVersion == in.latestVersion);
+    CHECK(out.releaseUrl == in.releaseUrl);
+    CHECK(out.error == in.error);
+    std::remove("core_tests_update_result.tmp");
+    out.ok = true;
+    out.error = L"stale";
+    CHECK(!ReadCheckResultFile(path, out));
+    CHECK(!out.ok && out.error.empty());
+}
+
 static void TestUpdateLogic() {
     using namespace update;
     CHECK(CompareVersions(L"0.3.0", L"v0.3.0") == 0);
@@ -1104,6 +1132,7 @@ int main() {
     TestConfigIo();
     TestConfigBackupRecovery();
     TestUpdateLogic();
+    TestUpdateResultFile();
     TestSha256AndUpdateAssets();
     TestUpdaterArguments();
 

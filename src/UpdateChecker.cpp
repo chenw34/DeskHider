@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <string>
 #include <utility>
@@ -556,6 +557,103 @@ bool update::ParseLatestReleaseLocation(const std::wstring& location, ReleaseInf
     out.tagName = tag;
     out.htmlUrl = kReleaseTagUrlPrefix + tag;
     return true;
+}
+
+bool update::WriteCheckResultFile(const std::wstring& path, const CheckResult& result) {
+    if (path.empty()) return false;
+    std::string bytes;
+    auto appendU32 = [&bytes](uint32_t v) {
+        for (int i = 0; i < 4; ++i) bytes.push_back(static_cast<char>((v >> (i * 8)) & 0xFF));
+    };
+    auto appendString = [&appendU32, &bytes](const std::wstring& s) {
+        if (s.size() > 65536) return false;
+        appendU32(static_cast<uint32_t>(s.size()));
+        const size_t offset = bytes.size();
+        bytes.resize(offset + s.size() * sizeof(wchar_t));
+        if (!s.empty()) std::memcpy(bytes.data() + offset, s.data(), s.size() * sizeof(wchar_t));
+        return true;
+    };
+    bytes.append("DHUC1\0\0\0", 8);
+    uint32_t flags = (result.ok ? 1u : 0u) | (result.hasUpdate ? 2u : 0u) | (result.usedFallback ? 4u : 0u);
+    appendU32(flags);
+    if (!appendString(result.currentVersion) || !appendString(result.latestVersion) ||
+        !appendString(result.releaseUrl) || !appendString(result.error)) {
+        return false;
+    }
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    CloseHandle(file);
+    if (!ok || written != bytes.size()) {
+        DeleteFileW(path.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool update::ReadCheckResultFile(const std::wstring& path, CheckResult& result) {
+    result = CheckResult{};
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 256 * 1024) {
+        CloseHandle(file);
+        return false;
+    }
+    std::string bytes(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD read = 0;
+    const BOOL ok = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr);
+    CloseHandle(file);
+    if (!ok || read != bytes.size()) return false;
+
+    size_t pos = 0;
+    auto readU32 = [&bytes, &pos](uint32_t& v) {
+        if (pos + 4 > bytes.size()) return false;
+        v = 0;
+        for (int i = 0; i < 4; ++i) v |= static_cast<uint32_t>(static_cast<unsigned char>(bytes[pos + i])) << (i * 8);
+        pos += 4;
+        return true;
+    };
+    auto readString = [&bytes, &pos, &readU32](std::wstring& s) {
+        uint32_t chars = 0;
+        if (!readU32(chars) || chars > 65536 || pos + static_cast<size_t>(chars) * sizeof(wchar_t) > bytes.size()) {
+            return false;
+        }
+        s.resize(chars);
+        if (chars) std::memcpy(s.data(), bytes.data() + pos, static_cast<size_t>(chars) * sizeof(wchar_t));
+        pos += static_cast<size_t>(chars) * sizeof(wchar_t);
+        return true;
+    };
+    if (bytes.size() < 12 || std::memcmp(bytes.data(), "DHUC1\0\0\0", 8) != 0) return false;
+    pos = 8;
+    uint32_t flags = 0;
+    if (!readU32(flags) || (flags & ~7u) != 0) return false;
+    CheckResult parsed;
+    parsed.ok = (flags & 1u) != 0;
+    parsed.hasUpdate = (flags & 2u) != 0;
+    parsed.usedFallback = (flags & 4u) != 0;
+    if (!readString(parsed.currentVersion) || !readString(parsed.latestVersion) ||
+        !readString(parsed.releaseUrl) || !readString(parsed.error) || pos != bytes.size()) {
+        return false;
+    }
+    result = std::move(parsed);
+    return true;
+}
+
+int update::RunCheckHelper(const std::wstring& currentVersion, const std::wstring& resultPath) {
+    CheckResult result;
+    result.currentVersion = currentVersion;
+    try {
+        result = CheckLatestRelease(currentVersion);
+    } catch (...) {
+        result = CheckResult{};
+        result.currentVersion = currentVersion;
+        result.error = L"检查更新时发生内部错误";
+    }
+    return WriteCheckResultFile(resultPath, result) ? 0 : 1;
 }
 
 update::CheckResult update::CheckLatestRelease(const std::wstring& currentVersion) {
