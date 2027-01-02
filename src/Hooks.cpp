@@ -43,8 +43,9 @@ inline void WakeOnInput() {
     const bool needWake = g_autoHidden.load(std::memory_order_relaxed) ||
                           g_cursorHidden.load(std::memory_order_relaxed);
     if (needWake && !g_wakePosted.exchange(true, std::memory_order_acq_rel)) {
-        if (HWND h = g_hwnd.load(std::memory_order_relaxed)) {
-            PostMessageW(h, WM_APP_INPUT, 0, 0);
+        HWND h = g_hwnd.load(std::memory_order_relaxed);
+        if (!h || !PostMessageW(h, WM_APP_INPUT, 0, 0)) {
+            g_wakePosted.store(false, std::memory_order_release);
         }
     }
 }
@@ -76,13 +77,6 @@ bool ButtonMessage(WPARAM wp, const MSLLHOOKSTRUCT* ms, MouseTrigger& button, bo
     }
 }
 
-bool AnySwallowedDown() {
-    for (const bool down : g_swallowedDown) {
-        if (down) return true;
-    }
-    return false;
-}
-
 void CancelDeferredTimer() {
     if (HWND h = g_hwnd.load(std::memory_order_relaxed)) {
         KillTimer(h, kMouseDeferredTimerId);
@@ -91,6 +85,7 @@ void CancelDeferredTimer() {
 
 void ClearPendingClick() {
     g_triggerResolver.Reset();
+    std::memset(g_swallowedDown, 0, sizeof(g_swallowedDown));
     CancelDeferredTimer();
 }
 
@@ -134,8 +129,13 @@ void HandleTriggerDown(MouseTrigger button, MouseTrigger single, MouseTrigger db
 LRESULT CALLBACK MouseProc(int nCode, WPARAM wp, LPARAM lp) {
     if (nCode == HC_ACTION) {
         const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
-        // 忽略软件注入的鼠标事件（加速器 / 网盘保活等）
-        if ((ms->flags & LLMHF_INJECTED) == 0) {
+        // 忽略软件注入的鼠标事件（加速器 / 网盘保活等）；测试构建允许注入事件走完整钩子链路
+#ifdef DESKHIDER_TEST_ACCEPT_INJECTED
+        const bool injectedMouse = false;
+#else
+        const bool injectedMouse = (ms->flags & LLMHF_INJECTED) != 0;
+#endif
+        if (!injectedMouse) {
             MouseTrigger button = MouseTrigger::None;
             bool down = false;
             bool up = false;
@@ -159,10 +159,6 @@ LRESULT CALLBACK MouseProc(int nCode, WPARAM wp, LPARAM lp) {
                     return 1;  // 配套吞掉抬起
                 }
             }
-            // 鼠标触发键按住期间的指针位移属于这次按压动作，不唤醒光标
-            if (wp == WM_MOUSEMOVE && AnySwallowedDown() && g_cursorHidden.load(std::memory_order_relaxed)) {
-                return CallNextHookEx(nullptr, nCode, wp, lp);
-            }
             const auto mode = static_cast<IdleInputMode>(g_idleInputMode.load(std::memory_order_relaxed));
             if (hooks::IsMouseActivityMessage(static_cast<UINT>(wp), mode)) {
                 g_lastInput.store(Now(), std::memory_order_relaxed);
@@ -179,8 +175,13 @@ LRESULT CALLBACK KeyboardProc(int nCode, WPARAM wp, LPARAM lp) {
         const bool keyDown = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
         const bool keyUp = (wp == WM_KEYUP || wp == WM_SYSKEYUP);
         const DWORD vk = kb->vkCode;
-        // 注入的按键事件整体忽略，抬起也不能影响物理按键的按下状态记录
-        if (vk < 256 && (kb->flags & LLKHF_INJECTED) == 0) {
+        // 注入的按键事件整体忽略，抬起也不能影响物理按键的按下状态记录；测试构建除外
+#ifdef DESKHIDER_TEST_ACCEPT_INJECTED
+        const bool injectedKey = false;
+#else
+        const bool injectedKey = (kb->flags & LLKHF_INJECTED) != 0;
+#endif
+        if (vk < 256 && !injectedKey) {
             if (keyUp) {
                 g_keyDown[vk] = false;
             } else if (keyDown) {
@@ -286,6 +287,10 @@ void hooks::FlushPendingClick() {
 
 void hooks::SetIdleInputMode(IdleInputMode mode) {
     g_idleInputMode.store(static_cast<int>(mode), std::memory_order_relaxed);
+}
+
+bool hooks::IdleInputAllowsMoveFallback() {
+    return static_cast<IdleInputMode>(g_idleInputMode.load(std::memory_order_relaxed)) == IdleInputMode::Any;
 }
 
 void hooks::SetAutoHidden(bool autoHidden) {

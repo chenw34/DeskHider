@@ -218,6 +218,7 @@ void SetMouseDoubleClickMs(UINT ms);               // 设置同键单击+双击�
 void SetMouseTriggerActive(bool active);           // false 时鼠标触发键原样放行并取消待判定单击
 void FlushPendingClick();                          // 处理延迟单击定时器（主窗口 WM_TIMER 调用）
 void SetIdleInputMode(IdleInputMode mode);         // 设置空闲检测认哪些真实输入
+bool IdleInputAllowsMoveFallback();                // buttons 模式不能用系统输入时间兜底，否则鼠标移动也会唤醒
 void SetAutoHidden(bool autoHidden);  // 处于自动隐藏时，首次真实输入会立刻唤醒
 void SetCursorHidden(bool hidden);    // 光标隐藏期间，首次真实输入会立刻通知主窗口还原光标
 void InputProcessed();                // 唤醒消息已处理完毕，允许下一次输入再次投递

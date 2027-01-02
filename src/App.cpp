@@ -392,6 +392,12 @@ void App::PrepareAction() {
 void App::ProcessPendingInput(uint64_t now) {
     uint64_t last = hooks::Installed() ? hooks::LastInputTick() : hooks::SystemLastInputTick();
     if (last == 0) last = now;
+    // 前台是管理员权限窗口时低级钩子可能漏收输入（UIPI）：隐藏期间用系统最后输入时间兜底唤醒。
+    // buttons 模式不认鼠标移动，系统输入时间分不清事件类型，因此该模式不走兜底。
+    if (hooks::Installed() && core_.AnyHidden() && hooks::IdleInputAllowsMoveFallback()) {
+        const uint64_t systemLast = hooks::SystemLastInputTick();
+        if (systemLast > last) last = systemLast;
+    }
     core_.Advance(now, last, fullscreenActive_, screenCoveredActive_);
 }
 
