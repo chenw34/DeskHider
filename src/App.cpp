@@ -98,6 +98,7 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
     WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION);
     hooks::Install(hwnd_);
     hooks::SetMouseTrigger(cfg_.mouseTrigger);
+    hooks::SetMouseDoubleTrigger(cfg_.mouseDoubleTrigger);
     hooks::SetIdleInputMode(cfg_.idleInput);
     guardFailed_ = !shell::InstallTaskbarGuard();
     RefreshProtectionState();
@@ -123,6 +124,8 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
         } else if (guardFailed_) {
             NotifyBalloon(L"DeskHider", L"任务栏守护钩子安装失败，任务栏隐藏后可能被系统弹回。");
         }
+        // 启动时后台检查一次更新：失败或无新版本保持静默，仅发现新版本时提示
+        CheckForUpdates(nullptr, true);
     }
     return true;
 }
@@ -162,6 +165,10 @@ LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 OnTick();
                 return 0;
             }
+            if (wp == kMouseDeferredTimerId) {
+                hooks::FlushPendingClick();
+                return 0;
+            }
             break;
         case WM_APP_INPUT:
             ProcessPendingInput(GetTickCount64());
@@ -169,7 +176,10 @@ LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             AfterStateChange();
             return 0;
         case WM_APP_TRIGGER:
-            OnMouseTrigger(wp != 0);
+            OnMouseTrigger(wp != 0, false);
+            return 0;
+        case WM_APP_TRIGGER_DOUBLE:
+            OnMouseTrigger(wp != 0, true);
             return 0;
         case WM_APP_TRAY:
             switch (LOWORD(lp)) {
@@ -189,10 +199,13 @@ LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case kMsgUpdateResult: {
             std::unique_ptr<update::CheckResult> result(reinterpret_cast<update::CheckResult*>(lp));
             updateChecking_ = false;
-            const HWND dialog = updateDialog_;
+            HWND dialog = updateDialog_;
             updateDialog_ = nullptr;
-            if (dialog && IsWindow(dialog)) SendMessageW(dialog, kSettingsMsgUpdateDone, 0, 0);
-            if (result) HandleUpdateResult(*result, dialog);
+            if (dialog && !IsWindow(dialog)) dialog = nullptr;
+            const HWND settings = (settingsDialog_ && IsWindow(settingsDialog_)) ? settingsDialog_ : nullptr;
+            const HWND notify = dialog ? dialog : settings;
+            if (notify) SendMessageW(notify, kSettingsMsgUpdateDone, 0, 0);
+            if (result) HandleUpdateResult(*result, dialog ? dialog : settings, wp != 0);
             return 0;
         }
         case WM_APP_CLI:
@@ -377,16 +390,16 @@ void App::OnHotkey(int id) {
     AfterStateChange();
 }
 
-void App::OnMouseTrigger(bool woke) {
+void App::OnMouseTrigger(bool woke, bool doubleClick) {
     RefreshProtectionState();
     ProcessPendingInput(GetTickCount64());
     // woke=true 表示这一下只是把桌面从“自动隐藏”中唤醒，不再切换目标
-    if (!woke) ApplyTriggerAction();
+    if (!woke) ApplyTriggerAction(doubleClick);
     AfterStateChange();
 }
 
-void App::ApplyTriggerAction() {
-    core_.ApplyTarget(cfg_.toggleTarget);
+void App::ApplyTriggerAction(bool doubleClick) {
+    core_.ApplyTarget(doubleClick ? cfg_.doubleClickTarget : cfg_.toggleTarget);
 }
 
 // ---------------- 同步到系统外壳 ----------------
@@ -439,9 +452,10 @@ void App::SyncHooksState() {
     // 隐藏桌面（自动或手动）期间隐藏鼠标光标，任意真实输入或恢复显示后还原
     shell::SetCursorHidden(cfg_.core.hideCursor && core_.CursorHidden());
     hooks::SetCursorHidden(shell::IsCursorHidden());
-    // 暂停或全屏 / 最大化应用暂停期间鼠标触发键放行给当前应用，不做拦截
-    hooks::SetMouseTriggerActive(cfg_.mouseTrigger != MouseTrigger::None && !core_.BlockedByApp() &&
-                                 !core_.Paused());
+    // 暂停或全屏 / 最大化应用暂停期间鼠标触发键（单击与双击）放行给当前应用，不做拦截
+    hooks::SetMouseTriggerActive((cfg_.mouseTrigger != MouseTrigger::None ||
+                                  cfg_.mouseDoubleTrigger != MouseTrigger::None) &&
+                                 !core_.BlockedByApp() && !core_.Paused());
 }
 
 // ---------------- 设置 ----------------
@@ -460,13 +474,16 @@ void App::OpenSettings() {
     SettingsDialogCallbacks callbacks;
     callbacks.checkForUpdates = [this](HWND dialog) { return CheckForUpdates(dialog); };
     callbacks.isUpdateChecking = [this]() { return updateChecking_; };
+    callbacks.onDialogCreated = [this](HWND dialog) { settingsDialog_ = dialog; };
     const bool ok = ShowSettingsDialog(hInst_, hwnd_, cfg_, edited, callbacks);
+    settingsDialog_ = nullptr;
     if (updateDialog_ && !IsWindow(updateDialog_)) updateDialog_ = nullptr;
     if (ok) {
         cfg_ = edited;
         const bool saved = SaveConfig(cfg_);
         core_.SetConfig(GetTickCount64(), cfg_.core);
         hooks::SetMouseTrigger(cfg_.mouseTrigger);
+        hooks::SetMouseDoubleTrigger(cfg_.mouseDoubleTrigger);
         hooks::SetIdleInputMode(cfg_.idleInput);
         RegisterHotkeys();
         if (!saved && !noTray_) NotifyBalloon(L"DeskHider", L"配置保存失败，本次设置仅在当前运行期间生效。");
@@ -664,14 +681,15 @@ void App::HandleMenuCommand(UINT cmd) {
 
 // ---------------- 检查更新 ----------------
 
-bool App::CheckForUpdates(HWND dialog) {
+bool App::CheckForUpdates(HWND dialog, bool autoCheck) {
     if (dialog && IsWindow(dialog)) updateDialog_ = dialog;
     if (updateChecking_) return true;
     updateChecking_ = true;
+    logger::Info(L"Update check started: automatic=%d", autoCheck ? 1 : 0);
     const HWND hwnd = hwnd_;
     // 单次后台请求，不阻塞消息循环和输入钩子；结果通过窗口消息回到 UI 线程
     try {
-        std::thread([hwnd]() {
+        std::thread([hwnd, autoCheck]() {
             update::CheckResult* result = nullptr;
             try {
                 result = new update::CheckResult(update::CheckLatestRelease(deskhider::kVersion));
@@ -680,7 +698,7 @@ bool App::CheckForUpdates(HWND dialog) {
                 if (!result) return;
                 result->error = L"检查更新时发生内部错误";
             }
-            if (!PostMessageW(hwnd, kMsgUpdateResult, 0, reinterpret_cast<LPARAM>(result))) {
+            if (!PostMessageW(hwnd, kMsgUpdateResult, autoCheck ? 1 : 0, reinterpret_cast<LPARAM>(result))) {
                 delete result;
             }
         }).detach();
@@ -693,18 +711,20 @@ bool App::CheckForUpdates(HWND dialog) {
     return true;
 }
 
-void App::HandleUpdateResult(const update::CheckResult& result, HWND owner) {
+void App::HandleUpdateResult(const update::CheckResult& result, HWND owner, bool autoCheck) {
     const HWND messageOwner = (owner && IsWindow(owner)) ? owner : hwnd_;
     const std::wstring current = std::wstring(L"v") + deskhider::kVersion;
     if (!result.ok) {
-        logger::Warn(L"Update check failed: %ls", result.error.c_str());
+        logger::Warn(L"Update check failed: automatic=%d error=%ls", autoCheck ? 1 : 0, result.error.c_str());
+        if (autoCheck) return;  // 启动自动检查失败静默处理，只记日志
         const std::wstring text = L"检查更新失败：\n" + result.error + L"\n\n当前版本：" + current;
         MessageBoxW(messageOwner, text.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
         return;
     }
-    logger::Info(L"Update check completed: current=%ls latest=%ls update=%d", current.c_str(),
-                 result.latestVersion.c_str(), result.hasUpdate ? 1 : 0);
+    logger::Info(L"Update check completed: current=%ls latest=%ls update=%d automatic=%d", current.c_str(),
+                 result.latestVersion.c_str(), result.hasUpdate ? 1 : 0, autoCheck ? 1 : 0);
     if (!result.hasUpdate) {
+        if (autoCheck) return;  // 自动检查仅在有新版本时提示
         const std::wstring text = L"当前已是最新版本：" + current;
         MessageBoxW(messageOwner, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_OK);
         return;

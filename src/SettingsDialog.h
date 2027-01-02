@@ -11,6 +11,7 @@ inline constexpr UINT kSettingsMsgUpdateDone = WM_APP + 6;
 struct SettingsDialogCallbacks {
     std::function<bool(HWND dialog)> checkForUpdates;
     std::function<bool()> isUpdateChecking;
+    std::function<void(HWND dialog)> onDialogCreated;
 };
 
 namespace settings_layout {

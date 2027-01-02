@@ -44,6 +44,8 @@ struct AppConfig {
     HotkeySpec hkTrigger;  // 快捷切换键盘触发快捷键（默认 Ctrl+Alt+X，留空则不启用）
     MouseTrigger mouseTrigger = MouseTrigger::None;
     ToggleTarget toggleTarget = ToggleTarget::Both;
+    MouseTrigger mouseDoubleTrigger = MouseTrigger::None;  // 双击鼠标触发键（与单击可同键，默认不使用）
+    ToggleTarget doubleClickTarget = ToggleTarget::Icons;   // 双击目标仅 Icons / Taskbar / Both
     HotkeySpec hkToggleAll;
     HotkeySpec hkToggleIcons;
     HotkeySpec hkToggleTaskbar;

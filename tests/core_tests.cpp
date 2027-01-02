@@ -566,26 +566,38 @@ static void TestIdleInputMode() {
     CHECK(!hooks::IsMouseActivityMessage(WM_MBUTTONUP, IdleInputMode::Buttons));
 }
 
+static void TestDoubleClickMatch() {
+    CHECK(hooks::IsDoubleClickMatch(1000, 100, 100, 1200, 100, 100, 500, 4, 4));
+    CHECK(hooks::IsDoubleClickMatch(1000, 100, 100, 1500, 102, 102, 500, 4, 4));
+    CHECK(!hooks::IsDoubleClickMatch(1000, 100, 100, 1501, 100, 100, 500, 4, 4));
+    CHECK(!hooks::IsDoubleClickMatch(1000, 100, 100, 999, 100, 100, 500, 4, 4));
+    CHECK(!hooks::IsDoubleClickMatch(1000, 100, 100, 1200, 103, 100, 500, 4, 4));
+    CHECK(!hooks::IsDoubleClickMatch(1000, 100, 100, 1200, 100, 103, 500, 4, 4));
+    CHECK(!hooks::IsDoubleClickMatch(1000, 100, 100, 1200, 100, 100, 0, 4, 4));
+    // 负坐标 / 副屏鼠标位置同样按距离判定
+    CHECK(hooks::IsDoubleClickMatch(10, -1900, -10, 410, -1899, -9, 500, 4, 4));
+}
+
 static void TestSettingsLayout() {
     // 工作区足够大时保持显示器原生 DPI
-    CHECK(settings_layout::FitDpi(144, 2560, 1400, 16, 53, 540, 666) == 144);
-    CHECK(settings_layout::FitDpi(96, 1366, 728, 16, 39, 540, 666) == 96);
+    CHECK(settings_layout::FitDpi(144, 2560, 1400, 16, 53, 540, 724) == 144);
+    CHECK(settings_layout::FitDpi(96, 1366, 728, 16, 39, 540, 724) == 91);
     // 高缩放 / 低分辨率下按可用工作区缩小
-    CHECK(settings_layout::FitDpi(120, 1366, 728, 16, 40, 540, 666) == 99);
-    CHECK(settings_layout::FitDpi(96, 1280, 680, 16, 39, 540, 666) == 92);
-    CHECK(settings_layout::FitDpi(144, 1920, 1040, 16, 53, 540, 666) == 142);
-    CHECK(settings_layout::FitDpi(96, 800, 560, 16, 39, 540, 666) == 75);
+    CHECK(settings_layout::FitDpi(120, 1366, 728, 16, 40, 540, 724) == 91);
+    CHECK(settings_layout::FitDpi(96, 1280, 680, 16, 39, 540, 724) == 84);
+    CHECK(settings_layout::FitDpi(144, 1920, 1040, 16, 53, 540, 724) == 130);
+    CHECK(settings_layout::FitDpi(96, 800, 560, 16, 39, 540, 724) == 69);
     // 工作区极小也不返回 0
-    CHECK(settings_layout::FitDpi(96, 100, 100, 16, 39, 540, 666) == 48);
+    CHECK(settings_layout::FitDpi(96, 100, 100, 16, 39, 540, 724) == 48);
 
     // 计算出的有效 DPI 下，客户区（四舍五入）加原生边框不超过工作区
     const struct {
         UINT monitorDpi;
         int workW, workH, frameW, frameH, logicalW, logicalH;
     } fitCases[] = {
-        {144, 2560, 1400, 16, 53, 540, 666}, {96, 1366, 768, 16, 39, 540, 666},
-        {120, 1366, 728, 16, 40, 540, 666},  {96, 1280, 680, 16, 39, 540, 666},
-        {144, 1920, 1040, 16, 53, 540, 666}, {96, 800, 560, 16, 39, 540, 666},
+        {144, 2560, 1400, 16, 53, 540, 724}, {96, 1366, 768, 16, 39, 540, 724},
+        {120, 1366, 728, 16, 40, 540, 724},  {96, 1280, 680, 16, 39, 540, 724},
+        {144, 1920, 1040, 16, 53, 540, 724}, {96, 800, 560, 16, 39, 540, 724},
     };
     for (const auto& fc : fitCases) {
         const UINT d = settings_layout::FitDpi(fc.monitorDpi, fc.workW, fc.workH, fc.frameW, fc.frameH, fc.logicalW,
@@ -618,6 +630,8 @@ static void TestDefaultConfig() {
     CHECK(cfg.idleInput == IdleInputMode::Any);
     CHECK(cfg.toggleTarget == ToggleTarget::Both);
     CHECK(cfg.mouseTrigger == MouseTrigger::None);
+    CHECK(cfg.mouseDoubleTrigger == MouseTrigger::None);
+    CHECK(cfg.doubleClickTarget == ToggleTarget::Icons);
     CHECK(FormatHotkey(cfg.hkTrigger) == L"Ctrl+Alt+X");
     const std::array<CycleStep, 4> defOrder{CycleStep::Icons, CycleStep::Both, CycleStep::Taskbar, CycleStep::Show};
     CHECK(cfg.core.cycleOrder == defOrder);
@@ -659,6 +673,8 @@ static void TestConfigIo() {
     cfg.idleInput = IdleInputMode::Buttons;
     cfg.toggleTarget = ToggleTarget::Cycle;
     cfg.mouseTrigger = MouseTrigger::Back;
+    cfg.mouseDoubleTrigger = MouseTrigger::Forward;
+    cfg.doubleClickTarget = ToggleTarget::Taskbar;
     const std::array<CycleStep, 4> order{CycleStep::Taskbar, CycleStep::Show, CycleStep::Icons, CycleStep::Both};
     cfg.core.cycleOrder = order;
     ParseHotkey(L"Ctrl+Shift+Q", cfg.hkTrigger);
@@ -672,6 +688,8 @@ static void TestConfigIo() {
     CHECK(loaded.idleInput == IdleInputMode::Buttons);
     CHECK(loaded.toggleTarget == ToggleTarget::Cycle);
     CHECK(loaded.mouseTrigger == MouseTrigger::Back);
+    CHECK(loaded.mouseDoubleTrigger == MouseTrigger::Forward);
+    CHECK(loaded.doubleClickTarget == ToggleTarget::Taskbar);
     CHECK(loaded.core.cycleOrder == order);
     CHECK(loaded.hkTrigger == cfg.hkTrigger);
 
@@ -707,10 +725,14 @@ static void TestConfigIo() {
 
     // 5) 非法值：Trigger 非法回退默认，TriggerMouse 非法回退不使用，Win 组合键不再接受
     WriteIniRaw(path, L"General", L"TriggerMouse", L"side9");
+    WriteIniRaw(path, L"General", L"TriggerMouseDouble", L"side9");
+    WriteIniRaw(path, L"General", L"TriggerDoubleTarget", L"cycle");
     WriteIniRaw(path, L"General", L"IdleInput", L"sideways");
     WriteIniRaw(path, L"Hotkeys", L"Trigger", L"Ctrl+Alt+Nope");
     LoadConfig(loaded);
     CHECK(loaded.mouseTrigger == MouseTrigger::None);
+    CHECK(loaded.mouseDoubleTrigger == MouseTrigger::None);
+    CHECK(loaded.doubleClickTarget == ToggleTarget::Icons);
     CHECK(loaded.idleInput == IdleInputMode::Any);
     CHECK(FormatHotkey(loaded.hkTrigger) == L"Ctrl+Alt+X");
     WriteIniRaw(path, L"Hotkeys", L"Trigger", L"Ctrl+Alt+Win+X");
@@ -775,6 +797,7 @@ int main() {
     TestCycleHideCustomOrder();
     TestCursorHidden();
     TestIdleInputMode();
+    TestDoubleClickMatch();
     TestSettingsLayout();
     TestDefaultConfig();
     TestConfigIo();

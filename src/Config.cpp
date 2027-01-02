@@ -170,6 +170,43 @@ std::wstring FormatCycleOrder(const std::array<CycleStep, 4>& order) {
     return s;
 }
 
+MouseTrigger MouseTriggerFromToken(const std::wstring& text) {
+    if (text == L"middle") return MouseTrigger::Middle;
+    if (text == L"x1" || text == L"back") return MouseTrigger::Back;
+    if (text == L"x2" || text == L"forward") return MouseTrigger::Forward;
+    return MouseTrigger::None;
+}
+
+const wchar_t* MouseTriggerToken(MouseTrigger trigger) {
+    switch (trigger) {
+        case MouseTrigger::Middle:
+            return L"middle";
+        case MouseTrigger::Back:
+            return L"x1";
+        case MouseTrigger::Forward:
+            return L"x2";
+        default:
+            return L"off";
+    }
+}
+
+ToggleTarget DoubleClickTargetFromToken(const std::wstring& text) {
+    if (text == L"taskbar") return ToggleTarget::Taskbar;
+    if (text == L"both" || text == L"all") return ToggleTarget::Both;
+    return ToggleTarget::Icons;
+}
+
+const wchar_t* DoubleClickTargetToken(ToggleTarget target) {
+    switch (target) {
+        case ToggleTarget::Taskbar:
+            return L"taskbar";
+        case ToggleTarget::Both:
+            return L"both";
+        default:
+            return L"icons";
+    }
+}
+
 }  // namespace
 
 std::wstring ToLower(std::wstring s) {
@@ -182,6 +219,8 @@ AppConfig DefaultConfig() {
     cfg.core = CoreConfig{};
     cfg.taskbarMode = TaskbarMode::Full;
     cfg.toggleTarget = ToggleTarget::Both;
+    cfg.mouseDoubleTrigger = MouseTrigger::None;
+    cfg.doubleClickTarget = ToggleTarget::Icons;
     ParseHotkey(L"Ctrl+Alt+X", cfg.hkTrigger);
     ParseHotkey(L"Ctrl+Alt+D", cfg.hkToggleAll);
     ParseHotkey(L"Ctrl+Alt+I", cfg.hkToggleIcons);
@@ -326,15 +365,16 @@ void LoadConfig(AppConfig& cfg) {
     if (mouseText == kMissing) {
         cfg.mouseTrigger = (hasLegacyMouseKeys && ReadInt(path, L"General", L"MouseX2", 0) != 0) ? MouseTrigger::Forward
                                                                                                     : MouseTrigger::None;
-    } else if (mouseText == L"middle") {
-        cfg.mouseTrigger = MouseTrigger::Middle;
-    } else if (mouseText == L"x1" || mouseText == L"back") {
-        cfg.mouseTrigger = MouseTrigger::Back;
-    } else if (mouseText == L"x2" || mouseText == L"forward") {
-        cfg.mouseTrigger = MouseTrigger::Forward;
     } else {
-        cfg.mouseTrigger = MouseTrigger::None;
+        cfg.mouseTrigger = MouseTriggerFromToken(mouseText);
     }
+
+    const std::wstring doubleMouseText =
+        ToLower(Trim(ReadString(path, L"General", L"TriggerMouseDouble", L"off")));
+    cfg.mouseDoubleTrigger = MouseTriggerFromToken(doubleMouseText);
+    const std::wstring doubleTargetText =
+        ToLower(Trim(ReadString(path, L"General", L"TriggerDoubleTarget", L"icons")));
+    cfg.doubleClickTarget = DoubleClickTargetFromToken(doubleTargetText);
 
     // 触发快捷键：旧配置（存在 MouseX2* 键）缺少 Trigger 时给默认值，旧配置关闭过 X2 的保持不启用；
     // 新配置缺少该键视为用户手动删除了整行，按不绑定处理。值非法时与其他热键一致回退默认值。
@@ -384,11 +424,9 @@ bool SaveConfig(const AppConfig& cfg) {
     else if (cfg.toggleTarget == ToggleTarget::Cycle) target = L"cycle";
     put(L"General", L"TriggerTarget", target);
     put(L"General", L"TriggerCycleOrder", FormatCycleOrder(cfg.core.cycleOrder));
-    const wchar_t* mouse = L"off";
-    if (cfg.mouseTrigger == MouseTrigger::Middle) mouse = L"middle";
-    else if (cfg.mouseTrigger == MouseTrigger::Back) mouse = L"x1";
-    else if (cfg.mouseTrigger == MouseTrigger::Forward) mouse = L"x2";
-    put(L"General", L"TriggerMouse", mouse);
+    put(L"General", L"TriggerMouse", MouseTriggerToken(cfg.mouseTrigger));
+    put(L"General", L"TriggerMouseDouble", MouseTriggerToken(cfg.mouseDoubleTrigger));
+    put(L"General", L"TriggerDoubleTarget", DoubleClickTargetToken(cfg.doubleClickTarget));
     WritePrivateProfileStringW(L"General", L"MouseX2", nullptr, path.c_str());
     WritePrivateProfileStringW(L"General", L"MouseX2Target", nullptr, path.c_str());
     WritePrivateProfileStringW(L"General", L"MouseX2CycleOrder", nullptr, path.c_str());

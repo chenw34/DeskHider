@@ -40,15 +40,15 @@ private:
     void ShowTrayMenu();
     void HandleMenuCommand(UINT cmd);
     void NotifyBalloon(const wchar_t* title, const wchar_t* text);
-    bool CheckForUpdates(HWND dialog = nullptr);
-    void HandleUpdateResult(const update::CheckResult& result, HWND owner);
+    bool CheckForUpdates(HWND dialog = nullptr, bool autoCheck = false);
+    void HandleUpdateResult(const update::CheckResult& result, HWND owner, bool autoCheck);
 
     // 事件
     void OnTick();
     void ScheduleNextTick();
     void OnHotkey(int id);
-    void OnMouseTrigger(bool woke);
-    void ApplyTriggerAction();
+    void OnMouseTrigger(bool woke, bool doubleClick);
+    void ApplyTriggerAction(bool doubleClick = false);
     void RefreshProtectionState();  // 重新枚举全屏 / 最大化与分屏铺满状态并更新缓存
     void SetSessionSuspended(bool suspended);  // 锁屏 / 会话切换期间暂停并取消自动隐藏
     void PrepareAction();           // 用户主动操作前：刷新全屏状态并推进输入
@@ -78,7 +78,8 @@ private:
     bool cleaned_ = false;
     bool settingsOpen_ = false;
     bool updateChecking_ = false;
-    HWND updateDialog_ = nullptr;  // 由设置窗口发起检查时用于回传完成状态并作为弹窗 owner
+    HWND updateDialog_ = nullptr;   // 由设置窗口发起检查时用于回传完成状态并作为弹窗 owner
+    HWND settingsDialog_ = nullptr;  // 当前设置窗口；自动检查完成时也需要恢复其按钮状态
     bool guardFailed_ = false;
     bool sessionSuspended_ = false;      // 锁屏 / 会话断开期间为 true
     bool pausedBeforeSession_ = false;   // 进入锁屏前的暂停状态，解锁后恢复

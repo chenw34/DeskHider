@@ -26,6 +26,8 @@ enum : int {
     IDC_HK_ICONS,
     IDC_HK_TASKBAR,
     IDC_CMB_IDLEINPUT = 2016,
+    IDC_CMB_MOUSE_DOUBLE = 2017,
+    IDC_CMB_TARGET_DOUBLE = 2018,
     IDC_HINT_MODE = 2020,
     IDC_HINT_IDLE,
     IDC_HINT_TRIGGER,
@@ -41,7 +43,7 @@ enum : int {
 
 // 96 DPI 下的逻辑尺寸；实际创建时按目标显示器 DPI 等比缩放
 constexpr int kClientW = 540;
-constexpr int kClientH = 666;
+constexpr int kClientH = 724;
 
 constexpr COLORREF kHintColor = RGB(100, 100, 100);
 
@@ -63,6 +65,8 @@ struct Ctx {
     HWND lblMode = nullptr;
     HWND lblIdleInput = nullptr;
     HWND lblTarget = nullptr;
+    HWND lblDoubleMouse = nullptr;
+    HWND lblDoubleTarget = nullptr;
     HWND lblOrder = nullptr;
     HWND arrow1 = nullptr;
     HWND arrow2 = nullptr;
@@ -132,7 +136,7 @@ void BuildControls(Ctx& c) {
         IDC_HINT_IDLE, 46, 228, 466, 36);
 
     // ---- 快捷切换（可配置触发快捷键） ----
-    Add(c, L"BUTTON", L"快捷切换", BS_GROUPBOX, 0, 16, 280, 508, 170, true);
+    Add(c, L"BUTTON", L"快捷切换", BS_GROUPBOX, 0, 16, 280, 508, 230, true);
     Add(c, L"STATIC", L"触发快捷键：", 0, 0, 46, 306, 90, 18);
     Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_TRIGGER, 138, 302, 160, 24);
     Add(c, L"STATIC", L"鼠标按键：", 0, 0, 310, 306, 64, 18);
@@ -149,45 +153,60 @@ void BuildControls(Ctx& c) {
     SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"仅隐藏 / 显示任务栏"));
     SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET, CB_ADDSTRING, 0,
                         reinterpret_cast<LPARAM>(L"循环隐藏：按下方顺序循环切换"));
-    Add(c, L"STATIC", L"键盘快捷键在框内直接录制，鼠标按键在下拉中选择，两者可同时生效，任一触发即可（均不设置则不启用）；键盘快捷键至少含 Ctrl 或 Alt 之一（Shift 可附加）。自动隐藏时按一下只唤醒桌面，不会再次隐藏。", 0,
-        IDC_HINT_TRIGGER, 46, 362, 466, 32);
+    c.lblDoubleMouse = Add(c, L"STATIC", L"双击按键：", 0, 0, 46, 366, 86, 18);
+    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_MOUSE_DOUBLE, 138, 362, 130, 140);
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"不使用"));
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"中键"));
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"X1（后退侧键）"));
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_MOUSE_DOUBLE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"X2（前进侧键）"));
+    c.lblDoubleTarget = Add(c, L"STATIC", L"双击时切换：", 0, 0, 286, 366, 100, 18);
+    Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_CMB_TARGET_DOUBLE, 390, 362, 118, 140);
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0,
+                        reinterpret_cast<LPARAM>(L"仅隐藏 / 显示桌面图标"));
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0,
+                        reinterpret_cast<LPARAM>(L"仅隐藏 / 显示任务栏"));
+    SendDlgItemMessageW(c.hwnd, IDC_CMB_TARGET_DOUBLE, CB_ADDSTRING, 0,
+                        reinterpret_cast<LPARAM>(L"隐藏 / 显示图标和任务栏"));
+    Add(c, L"STATIC",
+        L"键盘快捷键在框内直接录制，鼠标按键在下拉中选择，两者可同时生效，任一触发即可（均不设置则不启用）；键盘快捷键至少含 Ctrl 或 Alt 之一（Shift 可附加）。自动隐藏时按一下只唤醒桌面，不会再次隐藏。双击按系统双击间隔与距离判定；同键同时设置单击和双击时，单击会等待双击判定后执行，双击按键的单击不会传给其他应用。",
+        0, IDC_HINT_TRIGGER, 46, 388, 466, 60);
     // 循环顺序（仅当“按下时切换”选择“循环隐藏”时可用）
-    c.lblOrder = Add(c, L"STATIC", L"循环顺序：", 0, 0, 46, 399, 66, 18);
+    c.lblOrder = Add(c, L"STATIC", L"循环顺序：", 0, 0, 46, 457, 66, 18);
     {
         static const wchar_t* const kOrderItems[4] = {L"图标", L"任务栏", L"全部隐藏", L"全部显示"};
         const int orderX[4] = {112, 214, 316, 418};
         for (int i = 0; i < 4; ++i) {
             const int id = IDC_CMB_ORDER1 + i;
-            Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, id, orderX[i], 394, 86, 140);
+            Add(c, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, id, orderX[i], 452, 86, 140);
             for (const wchar_t* item : kOrderItems) {
                 SendDlgItemMessageW(c.hwnd, id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
             }
         }
-        c.arrow1 = Add(c, L"STATIC", L"→", 0, 0, 199, 398, 14, 18);
-        c.arrow2 = Add(c, L"STATIC", L"→", 0, 0, 301, 398, 14, 18);
-        c.arrow3 = Add(c, L"STATIC", L"→", 0, 0, 403, 398, 14, 18);
+        c.arrow1 = Add(c, L"STATIC", L"→", 0, 0, 199, 456, 14, 18);
+        c.arrow2 = Add(c, L"STATIC", L"→", 0, 0, 301, 456, 14, 18);
+        c.arrow3 = Add(c, L"STATIC", L"→", 0, 0, 403, 456, 14, 18);
         Add(c, L"STATIC", L"每次按下按此顺序循环切换；四个步骤须各出现一次（不能重复）。", 0, IDC_HINT_ORDER, 46,
-            422, 466, 18);
+            482, 466, 18);
     }
 
     // ---- 全局快捷键 ----
-    Add(c, L"BUTTON", L"全局快捷键", BS_GROUPBOX, 0, 16, 460, 508, 152, true);
-    Add(c, L"STATIC", L"隐藏 / 恢复全部（图标+任务栏）：", 0, 0, 46, 484, 244, 18);
-    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_ALL, 300, 480, 180, 24);
-    Add(c, L"STATIC", L"隐藏 / 显示桌面图标：", 0, 0, 46, 514, 244, 18);
-    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_ICONS, 300, 510, 180, 24);
-    Add(c, L"STATIC", L"隐藏 / 显示任务栏：", 0, 0, 46, 544, 244, 18);
-    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_TASKBAR, 300, 540, 180, 24);
+    Add(c, L"BUTTON", L"全局快捷键", BS_GROUPBOX, 0, 16, 520, 508, 152, true);
+    Add(c, L"STATIC", L"隐藏 / 恢复全部（图标+任务栏）：", 0, 0, 46, 544, 244, 18);
+    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_ALL, 300, 540, 180, 24);
+    Add(c, L"STATIC", L"隐藏 / 显示桌面图标：", 0, 0, 46, 574, 244, 18);
+    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_ICONS, 300, 570, 180, 24);
+    Add(c, L"STATIC", L"隐藏 / 显示任务栏：", 0, 0, 46, 604, 244, 18);
+    Add(c, L"msctls_hotkey32", L"", WS_BORDER | WS_TABSTOP, IDC_HK_TASKBAR, 300, 600, 180, 24);
     Add(c, L"STATIC",
         L"在热键框内直接按组合键录制，清空即取消绑定（至少含 Ctrl 或 Alt 之一，Shift 可附加）。应急恢复："
         L"Ctrl+Alt+Shift+D（固定）。",
-        0, IDC_HINT_HK, 46, 572, 466, 32);
+        0, IDC_HINT_HK, 46, 632, 466, 32);
 
     // ---- 按钮 ----
-    Add(c, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_DEFAULTS, 16, 624, 96, 30);
-    Add(c, L"BUTTON", L"检查更新", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_CHECK_UPDATES, 124, 624, 96, 30);
-    Add(c, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 352, 624, 80, 30);
-    Add(c, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 444, 624, 80, 30);
+    Add(c, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_DEFAULTS, 16, 684, 96, 30);
+    Add(c, L"BUTTON", L"检查更新", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_CHECK_UPDATES, 124, 684, 96, 30);
+    Add(c, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 352, 684, 80, 30);
+    Add(c, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 444, 684, 80, 30);
 }
 
 HotkeySpec ReadHotkeyControl(HWND hHot) {
@@ -235,6 +254,11 @@ void LoadValues(const Ctx& c, const AppConfig& cfg) {
     WriteHotkeyControl(h, IDC_HK_TRIGGER, cfg.hkTrigger);
     SendDlgItemMessageW(h, IDC_CMB_MOUSE, CB_SETCURSEL, static_cast<WPARAM>(cfg.mouseTrigger), 0);
     SendDlgItemMessageW(h, IDC_CMB_TARGET, CB_SETCURSEL, static_cast<WPARAM>(cfg.toggleTarget), 0);
+    SendDlgItemMessageW(h, IDC_CMB_MOUSE_DOUBLE, CB_SETCURSEL, static_cast<WPARAM>(cfg.mouseDoubleTrigger), 0);
+    int doubleTargetSel = 0;
+    if (cfg.doubleClickTarget == ToggleTarget::Taskbar) doubleTargetSel = 1;
+    else if (cfg.doubleClickTarget == ToggleTarget::Both) doubleTargetSel = 2;
+    SendDlgItemMessageW(h, IDC_CMB_TARGET_DOUBLE, CB_SETCURSEL, static_cast<WPARAM>(doubleTargetSel), 0);
     for (int i = 0; i < 4; ++i) {
         SendDlgItemMessageW(h, IDC_CMB_ORDER1 + i, CB_SETCURSEL,
                             static_cast<WPARAM>(cfg.core.cycleOrder[static_cast<size_t>(i)]), 0);
@@ -274,6 +298,11 @@ void UpdateEnabled(const Ctx& c) {
     EnableWindow(c.arrow1, cycleOn);
     EnableWindow(c.arrow2, cycleOn);
     EnableWindow(c.arrow3, cycleOn);
+
+    const LRESULT doubleSel = SendDlgItemMessageW(h, IDC_CMB_MOUSE_DOUBLE, CB_GETCURSEL, 0, 0);
+    const BOOL doubleOn = doubleSel > 0;
+    EnableWindow(GetDlgItem(h, IDC_CMB_TARGET_DOUBLE), doubleOn);
+    EnableWindow(c.lblDoubleTarget, doubleOn);
 }
 
 bool ReadAndValidate(Ctx& c) {
@@ -346,6 +375,15 @@ bool ReadAndValidate(Ctx& c) {
     else if (mouseSel == 2) cfg.mouseTrigger = MouseTrigger::Back;
     else if (mouseSel == 3) cfg.mouseTrigger = MouseTrigger::Forward;
     else cfg.mouseTrigger = MouseTrigger::None;
+    const LRESULT doubleMouseSel = SendDlgItemMessageW(h, IDC_CMB_MOUSE_DOUBLE, CB_GETCURSEL, 0, 0);
+    if (doubleMouseSel == 1) cfg.mouseDoubleTrigger = MouseTrigger::Middle;
+    else if (doubleMouseSel == 2) cfg.mouseDoubleTrigger = MouseTrigger::Back;
+    else if (doubleMouseSel == 3) cfg.mouseDoubleTrigger = MouseTrigger::Forward;
+    else cfg.mouseDoubleTrigger = MouseTrigger::None;
+    const LRESULT doubleTargetSel = SendDlgItemMessageW(h, IDC_CMB_TARGET_DOUBLE, CB_GETCURSEL, 0, 0);
+    if (doubleTargetSel == 1) cfg.doubleClickTarget = ToggleTarget::Taskbar;
+    else if (doubleTargetSel == 2) cfg.doubleClickTarget = ToggleTarget::Both;
+    else cfg.doubleClickTarget = ToggleTarget::Icons;
     const LRESULT targetSel = SendDlgItemMessageW(h, IDC_CMB_TARGET, CB_GETCURSEL, 0, 0);
     if (targetSel == 1) cfg.toggleTarget = ToggleTarget::Icons;
     else if (targetSel == 2) cfg.toggleTarget = ToggleTarget::Taskbar;
@@ -419,7 +457,8 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     UpdateEnabled(*ctx);
                     return 0;
                 }
-                if ((id == IDC_CMB_TARGET || id == IDC_CMB_MOUSE) && code == CBN_SELCHANGE) {
+                if ((id == IDC_CMB_TARGET || id == IDC_CMB_MOUSE || id == IDC_CMB_MOUSE_DOUBLE) &&
+                    code == CBN_SELCHANGE) {
                     UpdateEnabled(*ctx);
                     return 0;
                 }
@@ -516,6 +555,7 @@ bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, A
     HWND hwnd = CreateWindowExW(exStyle, kDlgClass, title.c_str(), style, x, y, wndW, wndH, owner, nullptr,
                                 hInst, &ctx);
     if (!hwnd) return false;
+    if (callbacks.onDialogCreated) callbacks.onDialogCreated(hwnd);
 
     const HFONT stockFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
     ctx.font = CreateUiFont(ctx.dpi, false);
