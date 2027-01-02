@@ -108,13 +108,14 @@ ToggleTaskbar=Ctrl+Alt+T   ; 切换任务栏
 
 ## 守护进程与日志
 
-- 主进程初始化成功后会自动拉起同 exe 的守护进程（命令行 `DeskHider.exe --watchdog <主进程PID>`，无窗口、低优先级，常驻工作集已裁剪）。守护进程不注册钩子也不参与界面交互，只等待主进程退出。
+- 主进程初始化成功后会自动拉起独立进程名的守护进程（复制到 `%LOCALAPPDATA%\DeskHider\watchdog\DeskHiderWatchdog.exe`，命令行 `DeskHiderWatchdog.exe --watchdog <主进程PID>`，无窗口、低优先级，常驻工作集已裁剪）。守护进程不注册钩子也不参与界面交互，只等待主进程退出。
 - 主进程被任务管理器 / `Stop-Process` / `taskkill /F` 单独强杀或崩溃退出后，守护进程检查 `shell-state.ini` 的 `OwnerPid` 是否等于已退出的主进程 PID：匹配则恢复桌面图标、任务栏、系统自动隐藏原始设置与光标并删除状态日志；不匹配（例如新实例已接管并写入新状态）或无残留日志时不做任何系统修改，随后自行退出。
+- 设置窗口底部“崩溃自动恢复（每分钟计划任务）”默认开启，启动时注册当前用户计划任务 `DeskHiderRecovery`，每分钟运行一次 `DeskHider.exe --recover-if-needed`。即使主进程与守护进程同时被强杀，也会在约一分钟内按残留状态日志恢复；计划任务允许电池供电运行并在错过后尽快补跑，便携版 exe 路径变化后下次启动会自动更新任务命令。
 - 正常退出（托盘退出 / `--exit` / 注销关机）会先恢复并清除状态日志，守护进程醒来后直接退出，不会误恢复。
-- 运行日志写入 `%APPDATA%\DeskHider\DeskHider.log`（UTF-8 文本，追加写入，超过 1 MB 自动轮转到 `DeskHider.log.1`），主进程与守护进程共用命名互斥保护写入。日志覆盖主进程启动 / 正常退出、未处理异常代码与地址、崩溃转储路径、守护进程启动及拉起失败原因、主进程退出时是否存在待恢复状态、恢复动作及结果、状态日志保存失败、配置保存失败、热键注册失败、检查与下载更新及 SHA256 校验结果等，仅在低频事件记录，不在输入钩子与定时巡检路径写日志。
+- 运行日志写入 `%APPDATA%\DeskHider\DeskHider.log`（UTF-8 文本，追加写入，超过 1 MB 自动轮转到 `DeskHider.log.1`），主进程、守护进程与计划任务恢复共用命名互斥保护写入。日志覆盖主进程启动 / 正常退出、未处理异常代码与地址、崩溃转储路径、守护进程启动及拉起失败原因、主进程退出时是否存在待恢复状态、恢复动作及结果、计划任务注册与恢复结果、状态日志保存失败、配置保存失败、热键注册失败、检查与下载更新及 SHA256 校验结果等，仅在低频事件记录，不在输入钩子与定时巡检路径写日志。
 - 主进程未处理异常时先用状态日志恢复外壳，再调用 `MiniDumpWriteDump` 在 `%APPDATA%\DeskHider\crash\` 生成 `DeskHider-<pid>-<时间>.dmp`，最多保留 5 个；`dbghelp.dll` 延迟加载，不增加常驻工作集。
 - 配置写入改为先写同目录 `config.ini.tmp`，保留上一份有效配置为 `config.ini.bak`，再通过 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子替换；主配置缺失或为空时自动回退到 `.bak`。
-- `taskkill /T /F` 之类连同子进程树一次性杀掉主进程与守护进程的方式无法自动恢复，此时重新运行 DeskHider 或执行 `DeskHider.exe --restore` 仍会按状态日志恢复。
+- 如果计划任务被系统策略、安全软件禁用或删除，且主进程与守护进程又同时退出，可重新运行 DeskHider 或执行 `DeskHider.exe --restore` 按状态日志恢复。
 
 ## 命令行
 
@@ -123,6 +124,7 @@ DeskHider.exe                 启动并常驻托盘
 DeskHider.exe --no-tray       不显示托盘图标运行
 DeskHider.exe --settings      启动后直接打开设置窗口
 DeskHider.exe --restore       恢复图标、任务栏、自动隐藏设置与光标（有运行实例时转发，无实例时直接恢复残留状态）
+DeskHider.exe --recover-if-needed  定时任务内部使用：主进程已退出且存在残留状态日志时恢复桌面
 DeskHider.exe --toggle-icons  切换桌面图标
 DeskHider.exe --toggle-taskbar 切换任务栏
 DeskHider.exe --toggle-full   切换全部（图标 + 任务栏）
@@ -134,7 +136,7 @@ DeskHider.exe --help          显示帮助
 启动时会自动在后台检查一次更新（不阻塞启动与隐藏功能）：优先请求 GitHub Releases API；当 API 返回 HTTP 403 / 429（未认证请求配额耗尽）时自动回退到 `https://github.com/chenw34/DeskHider/releases/latest` 的 302 跳转解析最新版本标签，回退结果仍校验属于本仓库的 Release 地址。检查失败或当前已是最新版本时静默处理，只写入运行日志，不弹窗；发现新版本时提示并可从 GitHub Release 下载（`DeskHider-<tag>-win64.exe` 与 `SHA256SUMS.txt`），下载到 `%LOCALAPPDATA%\DeskHider\updates\<tag>\`，计算 SHA256 与校验文件比对一致后才能应用。当前程序所在目录可写时，确认后启动新 exe 作为更新助手（内部参数 `--apply-update`）：等待旧主进程退出，将旧 exe 重命名为 `.old`，复制新 exe 并启动新版本，任一步失败自动回滚；只读目录（如 Program Files）只提供打开发布页手动下载。托盘菜单和设置窗口都有“检查更新...”按钮，手动检查无论成功、无更新或失败都会提示。
 - 发布附件同时提供单 exe 与 `SHA256SUMS.txt`；SHA256 仅用于校验下载完整性与一致性。当前发布物未做代码签名，无法替代发布者签名，首次运行可能出现 Windows SmartScreen“未知发布者”提示，确认来源后可选择“仍要运行”。
 
-命令行指令通过单实例互斥体 + `FindWindow` 转发给已运行实例的隐藏消息窗口；没有运行中的实例时，`--restore` 会直接按状态日志恢复上次被强杀 / 崩溃留下的隐藏任务栏、桌面图标、系统自动隐藏设置与系统光标，其余切换 / 退出类命令直接退出。`--watchdog <pid>` 为内部守护进程入口，由主进程自动拉起，不需要手工执行。
+命令行指令通过单实例互斥体 + `FindWindow` 转发给已运行实例的隐藏消息窗口；没有运行中的实例时，`--restore` 会直接按状态日志恢复上次被强杀 / 崩溃留下的隐藏任务栏、桌面图标、系统自动隐藏设置与系统光标，其余切换 / 退出类命令直接退出。`--watchdog <pid>` 为内部守护进程入口，`--recover-if-needed` 为计划任务恢复入口，均由程序自动使用，不需要手工执行。
 
 ## 从源码构建
 
@@ -177,7 +179,7 @@ DeskHider/
 ├─ resource.rc.in          # 资源模板（图标 + 清单 + 版本信息）
 ├─ assets/icon.ico         # 程序图标（tools/gen_icon.py 生成）
 ├─ docs/settings-preview.png # 设置窗口预览图
-├─ docs/releases/v0.5.0.md   # 对应版本的 GitHub Release 更新说明
+├─ docs/releases/v0.5.1.md   # 对应版本的 GitHub Release 更新说明
 ├─ tools/gen_icon.py       # 图标生成脚本（纯标准库）
 ├─ src/
 │  ├─ main.cpp             # 入口：DPI、命令行解析、版本输出、单实例与指令转发
