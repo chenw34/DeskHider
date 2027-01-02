@@ -12,6 +12,10 @@ struct SettingsDialogCallbacks {
     std::function<bool(HWND dialog)> checkForUpdates;
     std::function<bool()> isUpdateChecking;
     std::function<void(HWND dialog)> onDialogCreated;
+    std::function<bool()> isAutoStartEnabled;
+    std::function<bool(bool enabled)> setAutoStart;
+    std::function<void()> openLogFolder;
+    std::function<void(HWND dialog)> showAbout;
 };
 
 namespace settings_layout {

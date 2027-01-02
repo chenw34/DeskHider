@@ -1,20 +1,95 @@
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dbghelp.h>
 
 #include <shellapi.h>
 
+#include <algorithm>
+#include <cwchar>
 #include <cwctype>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "App.h"
 #include "Config.h"
 #include "Hooks.h"
 #include "Log.h"
 #include "Shell.h"
+#include "Updater.h"
 #include "Version.h"
 #include "Watchdog.h"
 
 namespace {
+
+constexpr int kMaxCrashDumps = 5;
+
+void PruneCrashDumps(const std::wstring& dir) {
+    struct DumpItem {
+        std::wstring path;
+        FILETIME time{};
+    };
+    std::vector<DumpItem> items;
+    WIN32_FIND_DATAW fd{};
+    HANDLE find = FindFirstFileW((dir + L"\\DeskHider-*.dmp").c_str(), &fd);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                items.push_back({dir + L"\\" + fd.cFileName, fd.ftLastWriteTime});
+            }
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+    }
+    if (items.size() < static_cast<size_t>(kMaxCrashDumps)) return;
+    std::sort(items.begin(), items.end(),
+              [](const DumpItem& a, const DumpItem& b) { return CompareFileTime(&a.time, &b.time) < 0; });
+    while (items.size() >= static_cast<size_t>(kMaxCrashDumps)) {
+        // 删除失败时保留该项并停止清理，避免实际数量继续超过上限
+        if (!DeleteFileW(items.front().path.c_str())) break;
+        items.erase(items.begin());
+    }
+}
+
+void WriteCrashDump(EXCEPTION_POINTERS* ep) {
+    const std::wstring dir = logger::LogDir() + L"\\crash";
+    if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        logger::Warn(L"Failed to create crash dump directory: %ls", dir.c_str());
+        return;
+    }
+    PruneCrashDumps(dir);
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t name[96] = {};
+    swprintf_s(name, L"DeskHider-%lu-%04u%02u%02u-%02u%02u%02u.dmp", GetCurrentProcessId(), st.wYear, st.wMonth,
+               st.wDay, st.wHour, st.wMinute, st.wSecond);
+    const std::wstring path = dir + L"\\" + name;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        logger::Warn(L"Failed to create crash dump file: error=%lu", GetLastError());
+        return;
+    }
+    MINIDUMP_EXCEPTION_INFORMATION mei{};
+    mei.ThreadId = GetCurrentThreadId();
+    mei.ExceptionPointers = ep;
+    mei.ClientPointers = FALSE;
+    const BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpNormal,
+                                      ep ? &mei : nullptr, nullptr, nullptr);
+    CloseHandle(file);
+    if (ok) {
+        logger::Warn(L"Crash dump written: %ls", path.c_str());
+    } else {
+        logger::Warn(L"MiniDumpWriteDump failed: error=%lu", GetLastError());
+        DeleteFileW(path.c_str());
+    }
+}
+
+// 异常过滤器内堆或加载器状态可能已损坏，转储失败不能影响外壳恢复与进程退出
+void SafeWriteCrashDump(EXCEPTION_POINTERS* ep) {
+    __try {
+        WriteCrashDump(ep);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 
 // 未处理异常时按状态日志兜底恢复系统外壳状态（任务栏 / 自动隐藏 / 光标）
 LONG WINAPI CrashRecoverShell(EXCEPTION_POINTERS* ep) {
@@ -23,6 +98,7 @@ LONG WINAPI CrashRecoverShell(EXCEPTION_POINTERS* ep) {
     logger::Error(L"Unhandled exception in main: code=0x%08lX address=%p", code, address);
     const bool recovered = shell::RecoverFromJournal();
     shell::ForceRestoreCursor();
+    SafeWriteCrashDump(ep);
     if (recovered) {
         logger::Warn(L"Main crash recovery completed");
     } else {
@@ -74,12 +150,30 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     int action = kCliNone;
     bool noTray = false;
     DWORD watchdogPid = 0;
+    DWORD applyUpdatePid = 0;
+    bool applyUpdateRequested = false;
+    std::wstring applyUpdateTarget;
+    std::wstring applyUpdateNewExe;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
         for (int i = 1; i < argc; ++i) {
             const std::wstring a = ToLower(argv[i]);
-            if (a == L"--watchdog" && i + 1 < argc) {
+            if (a == L"--apply-update") {
+                applyUpdateRequested = true;
+                if (i + 3 < argc) {
+                    wchar_t* end = nullptr;
+                    const unsigned long pid = wcstoul(argv[i + 1], &end, 10);
+                    if (end != argv[i + 1] && *end == L'\0' && pid != 0) {
+                        applyUpdatePid = static_cast<DWORD>(pid);
+                        applyUpdateTarget = argv[i + 2];
+                        applyUpdateNewExe = argv[i + 3];
+                    }
+                    i += 3;
+                } else {
+                    i = argc;
+                }
+            } else if (a == L"--watchdog" && i + 1 < argc) {
                 wchar_t* end = nullptr;
                 const unsigned long pid = wcstoul(argv[++i], &end, 10);
                 if (end != argv[i] && *end == L'\0' && pid != 0) watchdogPid = static_cast<DWORD>(pid);
@@ -110,6 +204,11 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         LocalFree(argv);
     }
 
+    // 更新助手模式：不进入单实例互斥，等待旧主进程退出后替换 exe 并启动新版本
+    // 只要出现 --apply-update 就进入助手流程，参数缺失或非法由 updater::Run 校验并报错
+    if (applyUpdateRequested) {
+        return updater::Run(applyUpdatePid, applyUpdateTarget, applyUpdateNewExe);
+    }
     // 守护进程模式：不进入单实例互斥，也不初始化 UI / 配置，只等待主进程退出
     if (watchdogPid != 0) return watchdog::Run(watchdogPid);
 

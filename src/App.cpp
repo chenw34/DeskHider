@@ -13,7 +13,9 @@
 #include "Hooks.h"
 #include "Log.h"
 #include "SettingsDialog.h"
+#include "Sha256.h"
 #include "Shell.h"
+#include "Updater.h"
 #include "Version.h"
 
 namespace {
@@ -23,6 +25,13 @@ constexpr UINT kTrayIconId = 1;
 constexpr int kTrayIconRes = 101;
 constexpr UINT kHousekeepingMs = 500;  // 常规巡检间隔；到点时按剩余毫秒精确触发，不靠轮询凑秒
 constexpr UINT kMsgUpdateResult = WM_APP + 5;
+constexpr UINT kMsgUpdateDownloaded = WM_APP + 8;
+
+struct UpdateDownloadResult {
+    std::wstring tag;
+    std::wstring exePath;
+    std::wstring error;
+};
 
 enum MenuId : UINT {
     IDM_ENABLED = 1001,
@@ -34,6 +43,8 @@ enum MenuId : UINT {
     IDM_AUTOSTART = 1021,
     IDM_OPEN_CONFIG = 1022,
     IDM_CHECK_UPDATES = 1023,
+    IDM_OPEN_LOG = 1024,
+    IDM_ABOUT = 1025,
     IDM_EXIT = 1030,
 };
 
@@ -59,6 +70,43 @@ std::wstring JoinHotkeys(const std::vector<std::wstring>& items) {
         s += items[i];
     }
     return s;
+}
+
+std::wstring CurrentExecutablePath() {
+    std::vector<wchar_t> buf(1024);
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) return {};
+        if (n < buf.size() - 1) return std::wstring(buf.data(), n);
+        if (buf.size() >= 32768) return {};
+        buf.resize(buf.size() * 2);
+    }
+}
+
+bool IsExecutableDirectoryWritable(const std::wstring& exePath) {
+    const size_t slash = exePath.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return false;
+    const std::wstring probe = exePath.substr(0, slash + 1) + L".deskhider-write-test-" +
+                               std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
+}
+
+std::wstring UpdateCacheDir(const std::wstring& tag) {
+    wchar_t base[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    std::wstring dir = (n > 0 && n < MAX_PATH) ? std::wstring(base, n) : L".";
+    dir += L"\\DeskHider\\updates\\" + tag;
+    // 逐级创建，失败留给后续 CreateFile 报错
+    std::wstring cur;
+    for (size_t i = 0; i < dir.size(); ++i) {
+        cur.push_back(dir[i]);
+        if (dir[i] == L'\\' || i + 1 == dir.size()) CreateDirectoryW(cur.c_str(), nullptr);
+    }
+    return dir;
 }
 
 }  // namespace
@@ -127,6 +175,9 @@ bool App::Init(HINSTANCE hInst, const AppConfig& cfg, bool noTray) {
         // 启动时后台检查一次更新：失败或无新版本保持静默，仅发现新版本时提示
         CheckForUpdates(nullptr, true);
     }
+    // 初始化成功后再清理上次更新留下的备份与缓存，避免新版本首启失败时失去回退文件
+    updater::CleanupOldExecutable(CurrentExecutablePath());
+    updater::CleanupUpdateCache();
     return true;
 }
 
@@ -206,6 +257,16 @@ LRESULT App::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             const HWND notify = dialog ? dialog : settings;
             if (notify) SendMessageW(notify, kSettingsMsgUpdateDone, 0, 0);
             if (result) HandleUpdateResult(*result, dialog ? dialog : settings, wp != 0);
+            return 0;
+        }
+        case kMsgUpdateDownloaded: {
+            std::unique_ptr<UpdateDownloadResult> result(reinterpret_cast<UpdateDownloadResult*>(lp));
+            updateDownloading_ = false;
+            HWND owner = updateOwner_;
+            updateOwner_ = nullptr;
+            if (owner && !IsWindow(owner)) owner = nullptr;
+            if (result) HandleUpdateDownloaded(result->tag, result->exePath, result->error, owner);
+            else HandleUpdateDownloaded({}, {}, L"更新下载内部错误", owner);
             return 0;
         }
         case WM_APP_CLI:
@@ -475,9 +536,18 @@ void App::OpenSettings() {
     callbacks.checkForUpdates = [this](HWND dialog) { return CheckForUpdates(dialog); };
     callbacks.isUpdateChecking = [this]() { return updateChecking_; };
     callbacks.onDialogCreated = [this](HWND dialog) { settingsDialog_ = dialog; };
+    callbacks.isAutoStartEnabled = []() { return shell::AutoStartEnabled(); };
+    callbacks.setAutoStart = [](bool enabled) { return shell::AutoStartSet(enabled); };
+    callbacks.openLogFolder = [this]() { OpenLogFolder(); };
+    callbacks.showAbout = [this](HWND dialog) { ShowAbout(dialog); };
     const bool ok = ShowSettingsDialog(hInst_, hwnd_, cfg_, edited, callbacks);
     settingsDialog_ = nullptr;
     if (updateDialog_ && !IsWindow(updateDialog_)) updateDialog_ = nullptr;
+    if (updateExitPending_) {
+        settingsOpen_ = false;
+        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        return;
+    }
     if (ok) {
         cfg_ = edited;
         const bool saved = SaveConfig(cfg_);
@@ -613,8 +683,10 @@ void App::ShowTrayMenu() {
     AppendMenuW(menu, MF_STRING | (shell::AutoStartEnabled() ? MF_CHECKED : MF_UNCHECKED), IDM_AUTOSTART,
                 L"开机自启");
     AppendMenuW(menu, MF_STRING, IDM_OPEN_CONFIG, L"打开配置文件");
-    AppendMenuW(menu, MF_STRING | (updateChecking_ ? MF_GRAYED : 0), IDM_CHECK_UPDATES,
-                updateChecking_ ? L"正在检查更新..." : L"检查更新...");
+    AppendMenuW(menu, MF_STRING, IDM_OPEN_LOG, L"打开日志目录");
+    AppendMenuW(menu, MF_STRING | ((updateChecking_ || updateDownloading_) ? MF_GRAYED : 0), IDM_CHECK_UPDATES,
+                updateDownloading_ ? L"正在下载更新..." : (updateChecking_ ? L"正在检查更新..." : L"检查更新..."));
+    AppendMenuW(menu, MF_STRING, IDM_ABOUT, L"关于 DeskHider");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_EXIT, L"退出（恢复全部显示）");
 
@@ -670,6 +742,12 @@ void App::HandleMenuCommand(UINT cmd) {
             break;
         case IDM_CHECK_UPDATES:
             CheckForUpdates();
+            break;
+        case IDM_OPEN_LOG:
+            OpenLogFolder();
+            break;
+        case IDM_ABOUT:
+            ShowAbout(nullptr);
             break;
         case IDM_EXIT:
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
@@ -732,17 +810,178 @@ void App::HandleUpdateResult(const update::CheckResult& result, HWND owner, bool
     }
     std::wstring latest = result.latestVersion;
     if (latest.empty() || (latest[0] != L'v' && latest[0] != L'V')) latest = L"v" + latest;
-    const std::wstring text =
-        L"发现新版本：" + latest + L"\n当前版本：" + current + L"\n\n是否打开 GitHub Release 页面下载？";
-    if (MessageBoxW(messageOwner, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_YESNO) != IDYES) return;
-    const HINSTANCE r = ShellExecuteW(nullptr, L"open", result.releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(r) <= 32) {
-        logger::Warn(L"Failed to open release page: %ls", result.releaseUrl.c_str());
-        const std::wstring fallback = L"无法打开浏览器，请手动访问：\n" + result.releaseUrl;
-        MessageBoxW(messageOwner, fallback.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
-    } else {
-        logger::Info(L"Opened release page: %ls", result.releaseUrl.c_str());
+    if (updateDownloading_) {
+        if (!autoCheck) {
+            MessageBoxW(messageOwner, L"正在下载更新，请稍候完成后再试。", L"检查更新", MB_ICONINFORMATION | MB_OK);
+        }
+        return;
     }
+    const std::wstring exePath = CurrentExecutablePath();
+    if (!IsExecutableDirectoryWritable(exePath)) {
+        const std::wstring text = L"发现新版本：" + latest + L"\n当前版本：" + current +
+                                  L"\n\n当前程序所在目录不可写（通常位于受保护系统目录），无法自动替换。\n"
+                                  L"是否打开 GitHub Release 页面手动下载？";
+        if (MessageBoxW(messageOwner, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_YESNO) == IDYES) {
+            OpenReleasePage(result.releaseUrl, messageOwner);
+        }
+        return;
+    }
+    const std::wstring text =
+        L"发现新版本：" + latest + L"\n当前版本：" + current +
+        L"\n\n是否下载并自动更新？\n下载后会校验 SHA256，替换当前程序并自动重启。\n"
+        L"选择“否”则打开发布页手动下载。";
+    const int choice = MessageBoxW(messageOwner, text.c_str(), L"检查更新", MB_ICONINFORMATION | MB_YESNO);
+    if (choice == IDYES) {
+        if (!StartUpdateDownload(result.latestVersion, messageOwner)) {
+            MessageBoxW(messageOwner, L"无法启动更新下载，请稍后重试。", L"检查更新", MB_ICONWARNING | MB_OK);
+        }
+    } else {
+        OpenReleasePage(result.releaseUrl, messageOwner);
+    }
+}
+
+bool App::StartUpdateDownload(const std::wstring& tag, HWND owner) {
+    if (updateDownloading_) return false;
+    auto* out = new (std::nothrow) UpdateDownloadResult();
+    if (!out) {
+        logger::Error(L"Failed to allocate update download result");
+        return false;
+    }
+    out->tag = tag;
+    updateDownloading_ = true;
+    updateOwner_ = (owner && IsWindow(owner)) ? owner : nullptr;
+    logger::Info(L"Update download started: tag=%ls", tag.c_str());
+    const HWND hwnd = hwnd_;
+    try {
+        std::thread([hwnd, tag, out]() {
+            try {
+                do {
+                    std::string sums;
+                    if (!update::FetchChecksums(tag, sums, out->error)) break;
+                    const std::wstring asset = update::ExeAssetName(tag);
+                    std::wstring expected;
+                    if (!sha256::ParseSha256Sums(sums, asset, expected)) {
+                        out->error = L"SHA256SUMS.txt 中没有找到 " + asset;
+                        break;
+                    }
+                    const std::wstring dir = UpdateCacheDir(tag);
+                    const std::wstring dest = dir + L"\\" + asset;
+                    if (!update::DownloadLatestExe(tag, dest, update::kMaxUpdateExeBytes, out->error)) break;
+                    std::wstring actual;
+                    std::wstring shaErr;
+                    if (!sha256::ComputeFileSha256(dest, actual, shaErr)) {
+                        DeleteFileW(dest.c_str());
+                        out->error = shaErr;
+                        break;
+                    }
+                    if (actual != expected) {
+                        DeleteFileW(dest.c_str());
+                        out->error = L"下载文件的 SHA256 与 SHA256SUMS.txt 不一致，已删除";
+                        break;
+                    }
+                    out->exePath = dest;
+                } while (false);
+            } catch (...) {
+                out->error = L"下载更新时发生内部错误";
+            }
+            if (!PostMessageW(hwnd, kMsgUpdateDownloaded, 0, reinterpret_cast<LPARAM>(out))) delete out;
+        }).detach();
+    } catch (...) {
+        delete out;
+        updateDownloading_ = false;
+        updateOwner_ = nullptr;
+        logger::Error(L"Failed to start update download thread");
+        return false;
+    }
+    return true;
+}
+
+void App::HandleUpdateDownloaded(const std::wstring& tag, const std::wstring& exePath, const std::wstring& error,
+                                 HWND owner) {
+    const HWND messageOwner = (owner && IsWindow(owner)) ? owner : hwnd_;
+    if (!error.empty()) {
+        logger::Warn(L"Update download failed: tag=%ls error=%ls", tag.c_str(), error.c_str());
+        const std::wstring text = L"下载更新失败：\n" + error + L"\n\n当前版本保持不变，可稍后重试或到 GitHub Releases 手动下载。";
+        MessageBoxW(messageOwner, text.c_str(), L"检查更新", MB_ICONWARNING | MB_OK);
+        return;
+    }
+    logger::Info(L"Update download completed and verified: tag=%ls path=%ls", tag.c_str(), exePath.c_str());
+    const std::wstring text = L"新版本 " + tag + L" 已下载并通过 SHA256 校验。\n\n是否立即退出当前程序、替换可执行文件并重启？";
+    if (MessageBoxW(messageOwner, text.c_str(), L"更新已就绪", MB_ICONINFORMATION | MB_YESNO) == IDYES) {
+        BeginSelfUpdate(exePath, messageOwner);
+    }
+}
+
+bool App::BeginSelfUpdate(const std::wstring& newExePath, HWND owner) {
+    const std::wstring target = CurrentExecutablePath();
+    if (target.empty() || newExePath.empty()) return false;
+    if (!IsExecutableDirectoryWritable(target)) {
+        MessageBoxW(owner, L"当前程序所在目录不可写，无法自动替换。请手动下载新版 exe 覆盖。", L"DeskHider",
+                    MB_ICONWARNING | MB_OK);
+        return false;
+    }
+    std::wstring cmd = updater::BuildApplyUpdateCommandLine(GetCurrentProcessId(), target, newExePath);
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(newExePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        const DWORD err = GetLastError();
+        logger::Error(L"Failed to launch update helper: error=%lu", err);
+        MessageBoxW(owner, (L"启动更新助手失败（错误码 " + std::to_wstring(err) + L"）。").c_str(), L"DeskHider",
+                    MB_ICONERROR | MB_OK);
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    logger::Info(L"Update helper launched: helperPid=%lu target=%ls newExe=%ls", pi.dwProcessId, target.c_str(),
+                 newExePath.c_str());
+    RequestExitForUpdate();
+    return true;
+}
+
+void App::RequestExitForUpdate() {
+    updateExitPending_ = true;
+    if (settingsDialog_ && IsWindow(settingsDialog_)) {
+        // 先让设置窗口的模态消息循环退出，避免主窗口先销毁后 OpenSettings 继续执行收尾逻辑
+        PostMessageW(settingsDialog_, WM_CLOSE, 0, 0);
+    } else {
+        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    }
+}
+
+void App::OpenReleasePage(const std::wstring& url, HWND owner) {
+    if (url.rfind(L"https://github.com/chenw34/DeskHider/", 0) != 0) {
+        logger::Warn(L"Refused to open untrusted release URL: %ls", url.c_str());
+        return;
+    }
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(r) <= 32) {
+        logger::Warn(L"Failed to open release page: %ls", url.c_str());
+        const std::wstring fallback = L"无法打开浏览器，请手动访问：\n" + url;
+        MessageBoxW(owner, fallback.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
+    } else {
+        logger::Info(L"Opened release page: %ls", url.c_str());
+    }
+}
+
+void App::OpenLogFolder() {
+    const std::wstring dir = logger::LogDir();
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(r) <= 32) {
+        logger::Warn(L"Failed to open log folder: %ls", dir.c_str());
+        MessageBoxW(settingsDialog_, (L"无法打开日志目录：\n" + dir).c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
+    }
+}
+
+void App::ShowAbout(HWND owner) {
+    const std::wstring text = std::wstring(L"DeskHider v") + deskhider::kVersion +
+                              L"\n绿色便携版 · MIT License\n\n"
+                              L"仓库：https://github.com/chenw34/DeskHider\n"
+                              L"发布页：https://github.com/chenw34/DeskHider/releases\n\n"
+                              L"配置文件：" + ConfigPath() + L"\n日志文件：" + logger::LogPath() +
+                              L"\n崩溃转储：" + logger::LogDir() + L"\\crash" +
+                              L"\n\n本程序未进行代码签名，Windows SmartScreen 可能提示未知发布者；"
+                              L"发布附件提供 SHA256SUMS.txt 供校验完整性。";
+    MessageBoxW(owner && IsWindow(owner) ? owner : hwnd_, text.c_str(), L"关于 DeskHider", MB_ICONINFORMATION | MB_OK);
 }
 
 // ---------------- 退出 / 会话结束 ----------------

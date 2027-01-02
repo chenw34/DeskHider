@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <cwchar>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -17,6 +19,9 @@ constexpr wchar_t kReleasePageHost[] = L"github.com";
 constexpr wchar_t kReleasePageLatestPath[] = L"/chenw34/DeskHider/releases/latest";
 constexpr wchar_t kReleaseUrlPrefix[] = L"https://github.com/chenw34/DeskHider/";
 constexpr wchar_t kReleaseTagUrlPrefix[] = L"https://github.com/chenw34/DeskHider/releases/tag/";
+constexpr wchar_t kReleaseDownloadUrlPrefix[] = L"https://github.com/chenw34/DeskHider/releases/download/";
+constexpr wchar_t kReleaseDownloadPathPrefix[] = L"/chenw34/DeskHider/releases/download/";
+constexpr wchar_t kChecksumsFileName[] = L"SHA256SUMS.txt";
 
 void SkipWs(const std::string& s, size_t& i) {
     while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
@@ -470,6 +475,67 @@ bool FetchLatestReleaseLocation(const std::wstring& version, std::wstring& locat
     return true;
 }
 
+bool ValidTag(const std::wstring& tag) {
+    int parts[3] = {0, 0, 0};
+    return ParseVersion(tag, parts);
+}
+
+std::wstring BuildDownloadUrl(const std::wstring& tag, const std::wstring& asset) {
+    return kReleaseDownloadUrlPrefix + tag + L"/" + asset;
+}
+
+std::wstring BuildDownloadPath(const std::wstring& tag, const std::wstring& asset) {
+    return kReleaseDownloadPathPrefix + tag + L"/" + asset;
+}
+
+bool OpenGithubGet(const std::wstring& userAgent, const std::wstring& path, InternetHandle& session, InternetHandle& connect,
+                   InternetHandle& request, std::wstring& error) {
+    session.h = WinHttpOpen(userAgent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                            WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session.h) {
+        error = WinError(L"初始化 WinHTTP 失败", GetLastError());
+        return false;
+    }
+    WinHttpSetTimeouts(session.h, 3000, 3000, 3000, 15000);
+    connect.h = WinHttpConnect(session.h, kReleasePageHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!connect.h) {
+        error = WinError(L"连接 GitHub 失败", GetLastError());
+        return false;
+    }
+    request.h = WinHttpOpenRequest(connect.h, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                   WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!request.h) {
+        error = WinError(L"创建下载请求失败", GetLastError());
+        return false;
+    }
+    const std::wstring headers = L"User-Agent: " + userAgent + L"\r\nAccept: */*\r\n";
+    if (!WinHttpAddRequestHeaders(request.h, headers.c_str(), static_cast<DWORD>(-1),
+                                  WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE)) {
+        error = WinError(L"设置下载请求头失败", GetLastError());
+        return false;
+    }
+    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+        error = WinError(L"发送下载请求失败", GetLastError());
+        return false;
+    }
+    if (!WinHttpReceiveResponse(request.h, nullptr)) {
+        error = WinError(L"读取下载响应失败", GetLastError());
+        return false;
+    }
+    DWORD status = 0;
+    DWORD statusSize = sizeof(status);
+    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+        error = WinError(L"读取下载 HTTP 状态码失败", GetLastError());
+        return false;
+    }
+    if (status != 200) {
+        error = L"GitHub Release 下载返回 HTTP " + std::to_wstring(status);
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 std::string update::FetchLatestReleaseJson(const std::wstring& version, std::wstring& error) {
@@ -542,4 +608,110 @@ update::CheckResult update::CheckLatestRelease(const std::wstring& currentVersio
     result.releaseUrl = info.htmlUrl;
     result.hasUpdate = CompareVersions(currentVersion, info.tagName) < 0;
     return result;
+}
+
+std::wstring update::ExeAssetName(const std::wstring& tag) {
+    return L"DeskHider-" + tag + L"-win64.exe";
+}
+
+std::wstring update::ExeDownloadUrl(const std::wstring& tag) {
+    return BuildDownloadUrl(tag, ExeAssetName(tag));
+}
+
+std::wstring update::ChecksumsDownloadUrl(const std::wstring& tag) {
+    return BuildDownloadUrl(tag, kChecksumsFileName);
+}
+
+bool update::DownloadLatestExe(const std::wstring& tag, const std::wstring& destPath, uint64_t maxBytes,
+                               std::wstring& error) {
+    error.clear();
+    if (!ValidTag(tag)) {
+        error = L"版本标签无效";
+        return false;
+    }
+    if (maxBytes == 0) maxBytes = kMaxUpdateExeBytes;
+    InternetHandle session, connect, request;
+    const std::wstring asset = ExeAssetName(tag);
+    if (!OpenGithubGet(L"DeskHider", BuildDownloadPath(tag, asset), session, connect, request, error)) return false;
+
+    HANDLE file = CreateFileW(destPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        error = WinError(L"创建更新文件失败", GetLastError());
+        return false;
+    }
+    bool ok = false;
+    do {
+        uint64_t total = 0;
+        for (;;) {
+            DWORD available = 0;
+            if (!WinHttpQueryDataAvailable(request.h, &available)) {
+                error = WinError(L"读取更新文件数据失败", GetLastError());
+                break;
+            }
+            if (available == 0) {
+                ok = true;
+                break;
+            }
+            if (total + available > maxBytes) {
+                error = L"更新文件超过允许大小";
+                break;
+            }
+            std::vector<char> chunk(available);
+            DWORD read = 0;
+            if (!WinHttpReadData(request.h, chunk.data(), available, &read)) {
+                error = WinError(L"下载更新文件失败", GetLastError());
+                break;
+            }
+            if (read == 0) {
+                ok = true;
+                break;
+            }
+            DWORD written = 0;
+            if (!WriteFile(file, chunk.data(), read, &written, nullptr) || written != read) {
+                error = WinError(L"写入更新文件失败", GetLastError());
+                break;
+            }
+            total += read;
+        }
+    } while (false);
+    CloseHandle(file);
+    if (!ok) DeleteFileW(destPath.c_str());
+    return ok;
+}
+
+bool update::FetchChecksums(const std::wstring& tag, std::string& out, std::wstring& error) {
+    out.clear();
+    error.clear();
+    if (!ValidTag(tag)) {
+        error = L"版本标签无效";
+        return false;
+    }
+    InternetHandle session, connect, request;
+    if (!OpenGithubGet(L"DeskHider", BuildDownloadPath(tag, kChecksumsFileName), session, connect, request, error)) {
+        return false;
+    }
+    constexpr size_t kMaxChecksumBytes = 64 * 1024;
+    std::string body;
+    for (;;) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request.h, &available)) {
+            error = WinError(L"读取 SHA256SUMS 失败", GetLastError());
+            return false;
+        }
+        if (available == 0) break;
+        if (body.size() + available > kMaxChecksumBytes) {
+            error = L"SHA256SUMS.txt 内容过大";
+            return false;
+        }
+        std::vector<char> chunk(available);
+        DWORD read = 0;
+        if (!WinHttpReadData(request.h, chunk.data(), available, &read)) {
+            error = WinError(L"读取 SHA256SUMS 失败", GetLastError());
+            return false;
+        }
+        if (read == 0) break;
+        body.append(chunk.data(), read);
+    }
+    out = std::move(body);
+    return true;
 }

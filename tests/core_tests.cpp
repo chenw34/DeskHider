@@ -6,7 +6,9 @@
 #include "../src/Coverage.h"
 #include "../src/Hooks.h"
 #include "../src/SettingsDialog.h"
+#include "../src/Sha256.h"
 #include "../src/UpdateChecker.h"
+#include "../src/Updater.h"
 
 static int g_fail = 0;
 
@@ -580,24 +582,24 @@ static void TestDoubleClickMatch() {
 
 static void TestSettingsLayout() {
     // 工作区足够大时保持显示器原生 DPI
-    CHECK(settings_layout::FitDpi(144, 2560, 1400, 16, 53, 540, 724) == 144);
-    CHECK(settings_layout::FitDpi(96, 1366, 728, 16, 39, 540, 724) == 91);
+    CHECK(settings_layout::FitDpi(144, 2560, 1400, 16, 53, 540, 816) == 144);
+    CHECK(settings_layout::FitDpi(96, 1366, 728, 16, 39, 540, 816) == 81);
     // 高缩放 / 低分辨率下按可用工作区缩小
-    CHECK(settings_layout::FitDpi(120, 1366, 728, 16, 40, 540, 724) == 91);
-    CHECK(settings_layout::FitDpi(96, 1280, 680, 16, 39, 540, 724) == 84);
-    CHECK(settings_layout::FitDpi(144, 1920, 1040, 16, 53, 540, 724) == 130);
-    CHECK(settings_layout::FitDpi(96, 800, 560, 16, 39, 540, 724) == 69);
+    CHECK(settings_layout::FitDpi(120, 1366, 728, 16, 40, 540, 816) == 80);
+    CHECK(settings_layout::FitDpi(96, 1280, 680, 16, 39, 540, 816) == 75);
+    CHECK(settings_layout::FitDpi(144, 1920, 1040, 16, 53, 540, 816) == 116);
+    CHECK(settings_layout::FitDpi(96, 800, 560, 16, 39, 540, 816) == 61);
     // 工作区极小也不返回 0
-    CHECK(settings_layout::FitDpi(96, 100, 100, 16, 39, 540, 724) == 48);
+    CHECK(settings_layout::FitDpi(96, 100, 100, 16, 39, 540, 816) == 48);
 
     // 计算出的有效 DPI 下，客户区（四舍五入）加原生边框不超过工作区
     const struct {
         UINT monitorDpi;
         int workW, workH, frameW, frameH, logicalW, logicalH;
     } fitCases[] = {
-        {144, 2560, 1400, 16, 53, 540, 724}, {96, 1366, 768, 16, 39, 540, 724},
-        {120, 1366, 728, 16, 40, 540, 724},  {96, 1280, 680, 16, 39, 540, 724},
-        {144, 1920, 1040, 16, 53, 540, 724}, {96, 800, 560, 16, 39, 540, 724},
+        {144, 2560, 1400, 16, 53, 540, 816}, {96, 1366, 768, 16, 39, 540, 816},
+        {120, 1366, 728, 16, 40, 540, 816},  {96, 1280, 680, 16, 39, 540, 816},
+        {144, 1920, 1040, 16, 53, 540, 816}, {96, 800, 560, 16, 39, 540, 816},
     };
     for (const auto& fc : fitCases) {
         const UINT d = settings_layout::FitDpi(fc.monitorDpi, fc.workW, fc.workH, fc.frameW, fc.frameH, fc.logicalW,
@@ -742,8 +744,143 @@ static void TestConfigIo() {
     // 还原环境并清理临时配置
     if (oldLen > 0 && oldLen < MAX_PATH) SetEnvironmentVariableW(L"APPDATA", oldAppData);
     DeleteFileW(path.c_str());
+    DeleteFileW((path + L".bak").c_str());
+    DeleteFileW((path + L".tmp").c_str());
     RemoveDirectoryW((dir + L"\\DeskHider").c_str());
     RemoveDirectoryW(dir.c_str());
+}
+
+static void TestConfigBackupRecovery() {
+    wchar_t oldAppData[MAX_PATH] = {};
+    const DWORD oldLen = GetEnvironmentVariableW(L"APPDATA", oldAppData, MAX_PATH);
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + L"deskhider_cfg_bak_" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(dir.c_str(), nullptr);
+    SetEnvironmentVariableW(L"APPDATA", dir.c_str());
+
+    const std::wstring path = ConfigPath();
+    const std::wstring backup = path + L".bak";
+    AppConfig a = DefaultConfig();
+    a.core.idleMs = 12000;
+    a.core.enabled = true;
+    CHECK(SaveConfig(a));
+    AppConfig b = DefaultConfig();
+    b.core.idleMs = 34000;
+    b.core.enabled = false;
+    CHECK(SaveConfig(b));
+    CHECK(GetFileAttributesW(backup.c_str()) != INVALID_FILE_ATTRIBUTES);
+
+    // 1) 主文件被截断为 0 字节：回退有效备份
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    AppConfig loaded;
+    LoadConfig(loaded);
+    CHECK(loaded.core.idleMs == 12000 && loaded.core.enabled);
+
+    // 2) 保存回退得到的配置时，不能把有效备份覆盖成 0 字节
+    CHECK(SaveConfig(loaded));
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    CHECK(GetFileAttributesExW(backup.c_str(), GetFileExInfoStandard, &fad));
+    CHECK(fad.nFileSizeLow > 0);
+    h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    LoadConfig(loaded);
+    CHECK(loaded.core.idleMs == 12000 && loaded.core.enabled);
+
+    // 3) 主文件非空但缺少 [General]：同样回退有效备份
+    h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(h, "garbage", 7, &written, nullptr);
+        CloseHandle(h);
+    }
+    LoadConfig(loaded);
+    CHECK(loaded.core.idleMs == 12000 && loaded.core.enabled);
+
+    // 4) 主文件与备份均无效：写出默认配置
+    DeleteFileW(backup.c_str());
+    LoadConfig(loaded);
+    CHECK(loaded.core.idleMs == DefaultConfig().core.idleMs);
+    CHECK(GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES);
+
+    if (oldLen > 0 && oldLen < MAX_PATH) SetEnvironmentVariableW(L"APPDATA", oldAppData);
+    DeleteFileW(path.c_str());
+    DeleteFileW(backup.c_str());
+    DeleteFileW((path + L".tmp").c_str());
+    RemoveDirectoryW((dir + L"\\DeskHider").c_str());
+    RemoveDirectoryW(dir.c_str());
+}
+
+static void TestUpdaterArguments() {
+    CHECK(updater::BuildApplyUpdateCommandLine(1234, L"C:\\a b\\DeskHider.exe", L"C:\\up\\new.exe") ==
+          L"\"C:\\up\\new.exe\" --apply-update 1234 \"C:\\a b\\DeskHider.exe\" \"C:\\up\\new.exe\"");
+
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + L"deskhider_upd_" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring helper = dir + L"\\helper.exe";
+    const std::wstring target = dir + L"\\target.exe";
+    const std::wstring missing = dir + L"\\missing.exe";
+    auto touch = [](const std::wstring& p) {
+        HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    };
+    touch(helper);
+    touch(target);
+
+    CHECK(updater::ValidateApplyUpdate(1, helper, target, helper));
+    CHECK(!updater::ValidateApplyUpdate(1, target, target, helper));  // 助手自身路径必须与新 exe 一致
+    CHECK(!updater::ValidateApplyUpdate(0, helper, target, helper));
+    CHECK(!updater::ValidateApplyUpdate(1, helper, target, target));  // 新 exe 必须是助手自身
+    CHECK(!updater::ValidateApplyUpdate(1, helper, missing, helper));  // 目标必须存在
+    CHECK(!updater::ValidateApplyUpdate(1, helper, helper, helper));   // 目标与新版本不能相同
+    CHECK(!updater::ValidateApplyUpdate(1, helper, dir, helper));      // 目标不能是目录
+
+    DeleteFileW(helper.c_str());
+    DeleteFileW(target.c_str());
+    RemoveDirectoryW(dir.c_str());
+}
+
+static void TestSha256AndUpdateAssets() {
+    using namespace update;
+    CHECK(ExeAssetName(L"v0.4.1") == L"DeskHider-v0.4.1-win64.exe");
+    CHECK(ExeDownloadUrl(L"v0.4.1") ==
+          L"https://github.com/chenw34/DeskHider/releases/download/v0.4.1/DeskHider-v0.4.1-win64.exe");
+    CHECK(ChecksumsDownloadUrl(L"v0.4.1") ==
+          L"https://github.com/chenw34/DeskHider/releases/download/v0.4.1/SHA256SUMS.txt");
+
+    // SHA256("abc") 标准向量
+    const std::string sums =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.exe\r\n"
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  *DeskHider-v0.4.1-win64.exe\r\n";
+    std::wstring hex;
+    CHECK(sha256::ParseSha256Sums(sums, L"DeskHider-v0.4.1-win64.exe", hex));
+    CHECK(hex == L"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(!sha256::ParseSha256Sums(sums, L"DeskHider-v0.4.2-win64.exe", hex));
+    CHECK(!sha256::ParseSha256Sums("not-a-valid-file\n", L"other.exe", hex));
+
+    // 文件摘要与标准向量一致
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring file = std::wstring(tmp) + L"deskhider_sha_" + std::to_wstring(GetCurrentProcessId()) + L".bin";
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(h, "abc", 3, &written, nullptr);
+        CloseHandle(h);
+    }
+    std::wstring fileHex;
+    std::wstring err;
+    CHECK(sha256::ComputeFileSha256(file, fileHex, err));
+    CHECK(fileHex == L"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    DeleteFileW(file.c_str());
+    CHECK(!sha256::ComputeFileSha256(file, fileHex, err));
+    CHECK(!err.empty());
 }
 
 static void TestUpdateLogic() {
@@ -812,7 +949,10 @@ int main() {
     TestSettingsLayout();
     TestDefaultConfig();
     TestConfigIo();
+    TestConfigBackupRecovery();
     TestUpdateLogic();
+    TestSha256AndUpdateAssets();
+    TestUpdaterArguments();
 
     if (g_fail == 0) {
         std::printf("core_tests: ALL PASSED\n");

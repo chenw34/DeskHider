@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace update {
@@ -32,5 +33,15 @@ bool ParseLatestReleaseLocation(const std::wstring& location, ReleaseInfo& out);
 std::string FetchLatestReleaseJson(const std::wstring& version, std::wstring& error);
 
 CheckResult CheckLatestRelease(const std::wstring& currentVersion);
+
+// Release 下载附件名 / 地址（固定命名：DeskHider-<tag>-win64.exe、SHA256SUMS.txt）
+constexpr uint64_t kMaxUpdateExeBytes = 20ULL * 1024ULL * 1024ULL;
+std::wstring ExeAssetName(const std::wstring& tag);
+std::wstring ExeDownloadUrl(const std::wstring& tag);
+std::wstring ChecksumsDownloadUrl(const std::wstring& tag);
+
+// 下载独立 exe 与校验文件；失败时删除半成品并写入 error
+bool DownloadLatestExe(const std::wstring& tag, const std::wstring& destPath, uint64_t maxBytes, std::wstring& error);
+bool FetchChecksums(const std::wstring& tag, std::string& out, std::wstring& error);
 
 }  // namespace update

@@ -10,7 +10,7 @@ namespace {
 
 constexpr DWORD kMaxLogBytes = 1024 * 1024;
 
-std::wstring LogDir() {
+std::wstring LogDirectory() {
     wchar_t appdata[MAX_PATH] = {};
     const DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
     std::wstring dir;
@@ -23,6 +23,8 @@ std::wstring LogDir() {
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
 }
+
+std::wstring LogPathInternal() { return LogDirectory() + L"\\DeskHider.log"; }
 
 void WriteLine(const wchar_t* level, const wchar_t* fmt, va_list args) {
     wchar_t message[1024] = {};
@@ -38,7 +40,14 @@ void WriteLine(const wchar_t* level, const wchar_t* fmt, va_list args) {
         WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, static_cast<int>(sizeof(utf8)), nullptr, nullptr);
     if (bytes <= 1) return;
 
-    const std::wstring path = LogDir() + L"\\DeskHider.log";
+    const std::wstring path = LogPathInternal();
+    // 主进程与 watchdog 可能同时写日志；命名互斥保护轮转与追加，超时后仍然继续写，避免日志阻塞主流程
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\DeskHider.LogWrite");
+    bool ownsMutex = false;
+    if (mutex) {
+        const DWORD wait = WaitForSingleObject(mutex, 2000);
+        ownsMutex = (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED);
+    }
     WIN32_FILE_ATTRIBUTE_DATA fad{};
     if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) && fad.nFileSizeHigh == 0 &&
         fad.nFileSizeLow > kMaxLogBytes) {
@@ -47,13 +56,19 @@ void WriteLine(const wchar_t* level, const wchar_t* fmt, va_list args) {
     }
     HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    WriteFile(h, utf8, static_cast<DWORD>(bytes - 1), &written, nullptr);
-    CloseHandle(h);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(h, utf8, static_cast<DWORD>(bytes - 1), &written, nullptr);
+        CloseHandle(h);
+    }
+    if (ownsMutex) ReleaseMutex(mutex);
+    if (mutex) CloseHandle(mutex);
 }
 
 }  // namespace
+
+std::wstring logger::LogDir() { return LogDirectory(); }
+std::wstring logger::LogPath() { return LogPathInternal(); }
 
 void logger::Info(const wchar_t* fmt, ...) {
     va_list args;

@@ -42,6 +42,14 @@ private:
     void NotifyBalloon(const wchar_t* title, const wchar_t* text);
     bool CheckForUpdates(HWND dialog = nullptr, bool autoCheck = false);
     void HandleUpdateResult(const update::CheckResult& result, HWND owner, bool autoCheck);
+    bool StartUpdateDownload(const std::wstring& tag, HWND owner);
+    void HandleUpdateDownloaded(const std::wstring& tag, const std::wstring& exePath, const std::wstring& error,
+                                HWND owner);
+    bool BeginSelfUpdate(const std::wstring& newExePath, HWND owner);
+    void RequestExitForUpdate();
+    void OpenReleasePage(const std::wstring& url, HWND owner);
+    void OpenLogFolder();
+    void ShowAbout(HWND owner);
 
     // 事件
     void OnTick();
@@ -78,6 +86,9 @@ private:
     bool cleaned_ = false;
     bool settingsOpen_ = false;
     bool updateChecking_ = false;
+    bool updateDownloading_ = false;
+    bool updateExitPending_ = false;
+    HWND updateOwner_ = nullptr;
     HWND updateDialog_ = nullptr;   // 由设置窗口发起检查时用于回传完成状态并作为弹窗 owner
     HWND settingsDialog_ = nullptr;  // 当前设置窗口；自动检查完成时也需要恢复其按钮状态
     bool guardFailed_ = false;

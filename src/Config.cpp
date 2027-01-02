@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <cwctype>
 #include <iterator>
 #include <vector>
@@ -298,12 +299,31 @@ std::wstring ConfigPath() {
     return dir + L"\\config.ini";
 }
 
+// 配置有效的最低标准：文件非空且包含 [General] 分区；用于读取回退与备份覆盖保护
+bool IsValidConfigFile(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return false;
+    if (fad.nFileSizeHigh != 0 || fad.nFileSizeLow == 0) return false;
+    wchar_t names[4096] = {};
+    const DWORD n = GetPrivateProfileSectionNamesW(names, static_cast<DWORD>(std::size(names)), path.c_str());
+    if (n == 0 || n >= std::size(names) - 1) return false;
+    for (const wchar_t* p = names; *p; p += wcslen(p) + 1) {
+        if (wcscmp(p, L"General") == 0) return true;
+    }
+    return false;
+}
+
 void LoadConfig(AppConfig& cfg) {
     cfg = DefaultConfig();
-    const std::wstring path = ConfigPath();
-    const DWORD attr = GetFileAttributesW(path.c_str());
-    if (attr == INVALID_FILE_ATTRIBUTES) {
-        SaveConfig(cfg);  // 首次运行写出默认配置，方便用户直接编辑
+    const std::wstring primary = ConfigPath();
+    const std::wstring backup = primary + L".bak";
+    std::wstring path;
+    if (IsValidConfigFile(primary)) {
+        path = primary;
+    } else if (IsValidConfigFile(backup)) {
+        path = backup;
+    } else {
+        SaveConfig(cfg);  // 首次运行或主配置与备份均无效时写出默认配置，方便用户直接编辑
         return;
     }
 
@@ -399,9 +419,12 @@ void LoadConfig(AppConfig& cfg) {
 
 bool SaveConfig(const AppConfig& cfg) {
     const std::wstring path = ConfigPath();
+    const std::wstring tmp = path + L".tmp";
+    const std::wstring backup = path + L".bak";
+    DeleteFileW(tmp.c_str());
     bool ok = true;
     auto put = [&](const wchar_t* section, const wchar_t* key, const std::wstring& value) {
-        if (!WritePrivateProfileStringW(section, key, value.c_str(), path.c_str())) ok = false;
+        if (!WritePrivateProfileStringW(section, key, value.c_str(), tmp.c_str())) ok = false;
     };
     auto putInt = [&](const wchar_t* section, const wchar_t* key, int value) {
         put(section, key, std::to_wstring(value));
@@ -415,7 +438,7 @@ bool SaveConfig(const AppConfig& cfg) {
     putInt(L"General", L"SkipWhenScreenCovered", cfg.core.skipWhenScreenCovered ? 1 : 0);
     putInt(L"General", L"HideCursor", cfg.core.hideCursor ? 1 : 0);
     // 迁移到新键名后删除旧键，避免两处取值不一致
-    WritePrivateProfileStringW(L"General", L"HideCursorOnIdle", nullptr, path.c_str());
+    WritePrivateProfileStringW(L"General", L"HideCursorOnIdle", nullptr, tmp.c_str());
     put(L"General", L"TaskbarHideMode", cfg.taskbarMode == TaskbarMode::AutoHide ? L"autohide" : L"full");
     put(L"General", L"IdleInput", cfg.idleInput == IdleInputMode::Buttons ? L"buttons" : L"any");
     const wchar_t* target = L"both";
@@ -427,13 +450,25 @@ bool SaveConfig(const AppConfig& cfg) {
     put(L"General", L"TriggerMouse", MouseTriggerToken(cfg.mouseTrigger));
     put(L"General", L"TriggerMouseDouble", MouseTriggerToken(cfg.mouseDoubleTrigger));
     put(L"General", L"TriggerDoubleTarget", DoubleClickTargetToken(cfg.doubleClickTarget));
-    WritePrivateProfileStringW(L"General", L"MouseX2", nullptr, path.c_str());
-    WritePrivateProfileStringW(L"General", L"MouseX2Target", nullptr, path.c_str());
-    WritePrivateProfileStringW(L"General", L"MouseX2CycleOrder", nullptr, path.c_str());
+    WritePrivateProfileStringW(L"General", L"MouseX2", nullptr, tmp.c_str());
+    WritePrivateProfileStringW(L"General", L"MouseX2Target", nullptr, tmp.c_str());
+    WritePrivateProfileStringW(L"General", L"MouseX2CycleOrder", nullptr, tmp.c_str());
 
     put(L"Hotkeys", L"Trigger", FormatHotkey(cfg.hkTrigger));
     put(L"Hotkeys", L"ToggleAll", FormatHotkey(cfg.hkToggleAll));
     put(L"Hotkeys", L"ToggleIcons", FormatHotkey(cfg.hkToggleIcons));
     put(L"Hotkeys", L"ToggleTaskbar", FormatHotkey(cfg.hkToggleTaskbar));
-    return ok;
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    // 保留上一份有效配置作为备份，再用同目录临时文件原子替换主配置
+    if (IsValidConfigFile(path)) {
+        CopyFileW(path.c_str(), backup.c_str(), FALSE);
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
 }

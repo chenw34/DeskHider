@@ -28,22 +28,26 @@ enum : int {
     IDC_CMB_IDLEINPUT = 2016,
     IDC_CMB_MOUSE_DOUBLE = 2017,
     IDC_CMB_TARGET_DOUBLE = 2018,
+    IDC_CHK_AUTOSTART = 2019,
     IDC_HINT_MODE = 2020,
     IDC_HINT_IDLE,
     IDC_HINT_TRIGGER,
     IDC_HINT_HK,
     IDC_BTN_DEFAULTS = 2030,
     IDC_BTN_CHECK_UPDATES,
+    IDC_BTN_OPEN_LOG,
+    IDC_BTN_ABOUT,
     IDC_CMB_ORDER1 = 2040,
     IDC_CMB_ORDER2,
     IDC_CMB_ORDER3,
     IDC_CMB_ORDER4,
     IDC_HINT_ORDER = 2050,
+    IDC_HINT_SYSTEM,
 };
 
 // 96 DPI 下的逻辑尺寸；实际创建时按目标显示器 DPI 等比缩放
 constexpr int kClientW = 540;
-constexpr int kClientH = 724;
+constexpr int kClientH = 816;
 
 constexpr COLORREF kHintColor = RGB(100, 100, 100);
 
@@ -96,7 +100,7 @@ HFONT CreateUiFont(UINT dpi, bool bold) {
 
 bool IsHintId(int id) {
     return id == IDC_HINT_MODE || id == IDC_HINT_IDLE || id == IDC_HINT_TRIGGER || id == IDC_HINT_HK ||
-           id == IDC_HINT_ORDER;
+           id == IDC_HINT_ORDER || id == IDC_HINT_SYSTEM;
 }
 
 void BuildControls(Ctx& c) {
@@ -202,11 +206,19 @@ void BuildControls(Ctx& c) {
         L"Ctrl+Alt+Shift+D（固定）。",
         0, IDC_HINT_HK, 46, 632, 466, 32);
 
+    // ---- 系统与诊断 ----
+    Add(c, L"BUTTON", L"系统与诊断", BS_GROUPBOX, 0, 16, 680, 508, 88, true);
+    Add(c, L"BUTTON", L"开机自动启动（当前用户）", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CHK_AUTOSTART, 46, 698, 220, 22);
+    Add(c, L"BUTTON", L"打开日志目录", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_OPEN_LOG, 280, 694, 110, 28);
+    Add(c, L"BUTTON", L"关于", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_ABOUT, 400, 694, 80, 28);
+    Add(c, L"STATIC", L"配置、日志与崩溃转储位于 %APPDATA%\\DeskHider；GitHub Release 附件可核对 SHA256。", 0,
+        IDC_HINT_SYSTEM, 46, 732, 466, 18);
+
     // ---- 按钮 ----
-    Add(c, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_DEFAULTS, 16, 684, 96, 30);
-    Add(c, L"BUTTON", L"检查更新", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_CHECK_UPDATES, 124, 684, 96, 30);
-    Add(c, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 352, 684, 80, 30);
-    Add(c, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 444, 684, 80, 30);
+    Add(c, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_DEFAULTS, 16, 776, 96, 30);
+    Add(c, L"BUTTON", L"检查更新", BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_CHECK_UPDATES, 124, 776, 96, 30);
+    Add(c, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 352, 776, 80, 30);
+    Add(c, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 444, 776, 80, 30);
 }
 
 HotkeySpec ReadHotkeyControl(HWND hHot) {
@@ -266,6 +278,8 @@ void LoadValues(const Ctx& c, const AppConfig& cfg) {
     WriteHotkeyControl(h, IDC_HK_ALL, cfg.hkToggleAll);
     WriteHotkeyControl(h, IDC_HK_ICONS, cfg.hkToggleIcons);
     WriteHotkeyControl(h, IDC_HK_TASKBAR, cfg.hkToggleTaskbar);
+    const bool autoStart = c.callbacks && c.callbacks->isAutoStartEnabled && c.callbacks->isAutoStartEnabled();
+    CheckDlgButton(h, IDC_CHK_AUTOSTART, autoStart ? BST_CHECKED : BST_UNCHECKED);
 }
 
 // 未启用对应功能时，把依赖它的控件置灰，避免误以为设置生效
@@ -431,6 +445,14 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 const int code = HIWORD(wp);
                 if (id == IDOK && code == BN_CLICKED) {
                     if (ReadAndValidate(*ctx)) {
+                        if (ctx->callbacks && ctx->callbacks->setAutoStart) {
+                            const bool want = IsDlgButtonChecked(hwnd, IDC_CHK_AUTOSTART) == BST_CHECKED;
+                            if (!ctx->callbacks->setAutoStart(want)) {
+                                MessageBoxW(hwnd, L"设置开机自动启动失败，请检查当前用户权限或安全软件拦截。", L"DeskHider",
+                                            MB_ICONWARNING | MB_OK);
+                                return 0;
+                            }
+                        }
                         ctx->ok = true;
                         DestroyWindow(hwnd);
                     }
@@ -451,6 +473,14 @@ LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         SetDlgItemTextW(hwnd, IDC_BTN_CHECK_UPDATES, L"正在检查更新...");
                         EnableWindow(GetDlgItem(hwnd, IDC_BTN_CHECK_UPDATES), FALSE);
                     }
+                    return 0;
+                }
+                if (id == IDC_BTN_OPEN_LOG && code == BN_CLICKED) {
+                    if (ctx->callbacks && ctx->callbacks->openLogFolder) ctx->callbacks->openLogFolder();
+                    return 0;
+                }
+                if (id == IDC_BTN_ABOUT && code == BN_CLICKED) {
+                    if (ctx->callbacks && ctx->callbacks->showAbout) ctx->callbacks->showAbout(hwnd);
                     return 0;
                 }
                 if (id == IDC_CHK_ENABLE && code == BN_CLICKED) {
