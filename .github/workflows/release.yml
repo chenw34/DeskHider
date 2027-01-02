@@ -37,19 +37,34 @@ jobs:
           )
           [System.IO.File]::WriteAllLines("SHA256SUMS.txt", $lines, [System.Text.Encoding]::ASCII)
 
+      - name: Resolve release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $notes = "docs/releases/$tag.md"
+          if (-not (Test-Path -LiteralPath $notes)) {
+            Write-Error "缺少 $tag 的更新说明文件：$notes。请先创建并提交该文件后再发布。"
+            exit 1
+          }
+          "path=$notes" >> $env:GITHUB_OUTPUT
+
       - name: Create GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
+          $notes = "${{ steps.notes.outputs.path }}"
           $zip = "DeskHider-$tag-win64.zip"
           $exe = "DeskHider-$tag-win64.exe"
           $sums = "SHA256SUMS.txt"
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
+            gh release edit $tag --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release upload $tag $zip $exe $sums --clobber
           } else {
-            gh release create $tag $zip $exe $sums --title "DeskHider $tag" --generate-notes
+            gh release create $tag $zip $exe $sums --title "DeskHider $tag" --notes-file $notes
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
