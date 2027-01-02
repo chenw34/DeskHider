@@ -580,26 +580,149 @@ static void TestDoubleClickMatch() {
     CHECK(hooks::IsDoubleClickMatch(10, -1900, -10, 410, -1899, -9, 500, 4, 4));
 }
 
+static void TestTriggerResolver() {
+    using hooks::TriggerAction;
+    using hooks::TriggerResolver;
+    constexpr UINT kSysMs = 500;
+
+    // 判定参数：同键上限 180ms，其他情况沿用系统时间；位置容差至少 ±12px
+    CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Forward, MouseTrigger::Forward, kSysMs) == 180);
+    CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Back, MouseTrigger::Forward, kSysMs) == kSysMs);
+    CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::None, MouseTrigger::Forward, kSysMs) == kSysMs);
+    CHECK(hooks::TriggerDoubleClickWindowMs(MouseTrigger::Forward, MouseTrigger::Forward, 100) == 100);
+    CHECK(hooks::TriggerDoubleClickHalfSlop(0) == 12);
+    CHECK(hooks::TriggerDoubleClickHalfSlop(4) == 12);
+    CHECK(hooks::TriggerDoubleClickHalfSlop(50) == 25);
+
+    TriggerResolver r;
+    const auto down = [&r](MouseTrigger button, uint64_t tick, int x, int y, bool woke, MouseTrigger single,
+                           MouseTrigger dbl, UINT sysMs = 500, int sysW = 4, int sysH = 4) {
+        return r.OnDown(button, tick, x, y, woke, single, dbl, sysMs, sysW, sysH);
+    };
+
+    // 仅单击：按下立即触发
+    {
+        auto out = down(MouseTrigger::Forward, 1000, 100, 100, false, MouseTrigger::Forward, MouseTrigger::None);
+        CHECK(out.action == TriggerAction::Single && !out.woke);
+        CHECK(!r.HasPending());
+    }
+
+    // 仅双击：第二次匹配立即触发，间隔使用系统值
+    {
+        r.Reset();
+        CHECK(down(MouseTrigger::Forward, 2000, 100, 100, true, MouseTrigger::None, MouseTrigger::Forward).action ==
+              TriggerAction::None);
+        auto out = down(MouseTrigger::Forward, 2400, 106, 100, false, MouseTrigger::None, MouseTrigger::Forward);
+        CHECK(out.action == TriggerAction::Double && out.woke);
+        CHECK(!r.HasPending());
+    }
+
+    // 同键单击：等待 180ms + 20ms 缓冲后结算，超时前不触发
+    {
+        r.Reset();
+        auto out = down(MouseTrigger::Forward, 3000, 100, 100, true, MouseTrigger::Forward, MouseTrigger::Forward);
+        CHECK(out.action == TriggerAction::None);
+        CHECK(r.HasPending());
+        CHECK(r.MsUntilFlush(3000) == 200);
+        CHECK(r.OnTimer(3199).action == TriggerAction::None);
+        CHECK(r.HasPending());
+        CHECK(r.MsUntilFlush(3199) == 1);
+        out = r.OnTimer(3200);
+        CHECK(out.action == TriggerAction::Single && out.woke);
+        CHECK(!r.HasPending());
+    }
+
+    // 同键双击：180ms 内且位移在 ±12px 容差内立即触发双击，取消待结算单击
+    {
+        r.Reset();
+        down(MouseTrigger::Forward, 4000, 100, 100, true, MouseTrigger::Forward, MouseTrigger::Forward);
+        auto out = down(MouseTrigger::Forward, 4180, 112, 88, false, MouseTrigger::Forward, MouseTrigger::Forward);
+        CHECK(out.action == TriggerAction::Double && out.woke);
+        CHECK(!r.HasPending());
+    }
+    {
+        r.Reset();
+        down(MouseTrigger::Forward, 5000, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward);
+        auto out = down(MouseTrigger::Forward, 5000 + 181, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward);
+        CHECK(out.action == TriggerAction::Single);  // 上一按不构成双击，先结算单击
+        CHECK(r.HasPending());                       // 第二按成为新的待判定单击
+    }
+    {
+        r.Reset();
+        down(MouseTrigger::Forward, 6000, 100, 100, false, MouseTrigger::Forward, MouseTrigger::Forward);
+        auto out = down(MouseTrigger::Forward, 6100, 113, 100, false, MouseTrigger::Forward, MouseTrigger::Forward);
+        CHECK(out.action == TriggerAction::Single);
+        CHECK(r.HasPending());
+    }
+
+    // 三连击：前两次构成双击，第三次重新等待后按单击结算
+    {
+        r.Reset();
+        CHECK(down(MouseTrigger::Forward, 7000, 10, 10, false, MouseTrigger::Forward, MouseTrigger::Forward).action ==
+              TriggerAction::None);
+        CHECK(down(MouseTrigger::Forward, 7100, 10, 10, false, MouseTrigger::Forward, MouseTrigger::Forward).action ==
+              TriggerAction::Double);
+        CHECK(down(MouseTrigger::Forward, 7200, 10, 10, false, MouseTrigger::Forward, MouseTrigger::Forward).action ==
+              TriggerAction::None);
+        CHECK(r.OnTimer(7399).action == TriggerAction::None);
+        CHECK(r.OnTimer(7400).action == TriggerAction::Single);
+    }
+
+    // 抖动去抖：30ms 内重复按下被忽略，不误判为双击，也不重置第一次的等待状态
+    {
+        r.Reset();
+        down(MouseTrigger::Back, 8000, 50, 50, false, MouseTrigger::Back, MouseTrigger::Back);
+        auto out = down(MouseTrigger::Back, 8010, 50, 50, false, MouseTrigger::Back, MouseTrigger::Back);
+        CHECK(out.action == TriggerAction::None);
+        CHECK(r.MsUntilFlush(8010) == 190);
+        CHECK(r.OnTimer(8200).action == TriggerAction::Single);
+        CHECK(!r.HasPending());
+    }
+
+    // 跨按键：按了其他触发键后，双击键之前的第一次按下失效
+    {
+        r.Reset();
+        down(MouseTrigger::Forward, 9000, 10, 10, false, MouseTrigger::Back, MouseTrigger::Forward);
+        auto back = down(MouseTrigger::Back, 9100, 20, 20, false, MouseTrigger::Back, MouseTrigger::Forward);
+        CHECK(back.action == TriggerAction::Single);
+        auto fwd = down(MouseTrigger::Forward, 9200, 10, 10, false, MouseTrigger::Back, MouseTrigger::Forward);
+        CHECK(fwd.action == TriggerAction::None);
+        CHECK(!r.HasPending());
+    }
+
+    // 配置变化 / 关闭触发时 Reset 清空所有序列与去抖记录
+    {
+        r.Reset();
+        down(MouseTrigger::Forward, 10000, 0, 0, false, MouseTrigger::Forward, MouseTrigger::Forward);
+        CHECK(r.HasPending());
+        r.Reset();
+        CHECK(!r.HasPending());
+        CHECK(down(MouseTrigger::Forward, 10010, 0, 0, false, MouseTrigger::Forward, MouseTrigger::Forward).action ==
+              TriggerAction::None);
+        CHECK(r.HasPending());
+    }
+}
+
 static void TestSettingsLayout() {
     // 工作区足够大时保持显示器原生 DPI
-    CHECK(settings_layout::FitDpi(144, 2560, 1400, 16, 53, 540, 816) == 144);
-    CHECK(settings_layout::FitDpi(96, 1366, 728, 16, 39, 540, 816) == 81);
+    CHECK(settings_layout::FitDpi(144, 2560, 1400, 16, 53, 640, 656) == 144);
+    CHECK(settings_layout::FitDpi(96, 1366, 728, 16, 39, 640, 656) == 96);
     // 高缩放 / 低分辨率下按可用工作区缩小
-    CHECK(settings_layout::FitDpi(120, 1366, 728, 16, 40, 540, 816) == 80);
-    CHECK(settings_layout::FitDpi(96, 1280, 680, 16, 39, 540, 816) == 75);
-    CHECK(settings_layout::FitDpi(144, 1920, 1040, 16, 53, 540, 816) == 116);
-    CHECK(settings_layout::FitDpi(96, 800, 560, 16, 39, 540, 816) == 61);
+    CHECK(settings_layout::FitDpi(120, 1366, 728, 16, 40, 640, 656) == 100);
+    CHECK(settings_layout::FitDpi(96, 1280, 680, 16, 39, 640, 656) == 93);
+    CHECK(settings_layout::FitDpi(144, 1920, 1040, 16, 53, 640, 656) == 144);
+    CHECK(settings_layout::FitDpi(96, 800, 560, 16, 39, 640, 656) == 76);
     // 工作区极小也不返回 0
-    CHECK(settings_layout::FitDpi(96, 100, 100, 16, 39, 540, 816) == 48);
+    CHECK(settings_layout::FitDpi(96, 100, 100, 16, 39, 640, 656) == 48);
 
     // 计算出的有效 DPI 下，客户区（四舍五入）加原生边框不超过工作区
     const struct {
         UINT monitorDpi;
         int workW, workH, frameW, frameH, logicalW, logicalH;
     } fitCases[] = {
-        {144, 2560, 1400, 16, 53, 540, 816}, {96, 1366, 768, 16, 39, 540, 816},
-        {120, 1366, 728, 16, 40, 540, 816},  {96, 1280, 680, 16, 39, 540, 816},
-        {144, 1920, 1040, 16, 53, 540, 816}, {96, 800, 560, 16, 39, 540, 816},
+        {144, 2560, 1400, 16, 53, 640, 656}, {96, 1366, 768, 16, 39, 640, 656},
+        {120, 1366, 728, 16, 40, 640, 656},  {96, 1280, 680, 16, 39, 640, 656},
+        {144, 1920, 1040, 16, 53, 640, 656}, {96, 800, 560, 16, 39, 640, 656},
     };
     for (const auto& fc : fitCases) {
         const UINT d = settings_layout::FitDpi(fc.monitorDpi, fc.workW, fc.workH, fc.frameW, fc.frameH, fc.logicalW,
@@ -946,6 +1069,7 @@ int main() {
     TestCursorHidden();
     TestIdleInputMode();
     TestDoubleClickMatch();
+    TestTriggerResolver();
     TestSettingsLayout();
     TestDefaultConfig();
     TestConfigIo();

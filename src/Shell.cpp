@@ -418,7 +418,7 @@ BOOL CALLBACK EnumAppWindowProc(HWND hwnd, LPARAM lp) {
     if (!GetWindowFrameBounds(hwnd, frame)) return TRUE;
     if (IsWindowMaximizedOrFullscreen(hwnd, frame)) {
         s->fullscreenOrMaximized = true;
-        return TRUE;  // 全屏 / 最大化窗口不参与分屏并集，避免关闭对应开关后仍被另一项拦下
+        return FALSE;  // 已命中全屏/最大化，无需继续枚举剩余窗口（此时也不会计算分屏并集覆盖）
     }
     // 普通窗口按各显示器工作区裁剪后收集，后续计算矩形并集覆盖
     for (MonitorArea& m : s->monitors) {

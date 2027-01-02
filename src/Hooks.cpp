@@ -5,6 +5,10 @@
 
 namespace {
 
+using hooks::TriggerAction;
+using hooks::TriggerOutcome;
+using hooks::TriggerResolver;
+
 std::atomic<uint64_t> g_lastInput{0};
 std::atomic<HWND> g_hwnd{nullptr};
 std::atomic<bool> g_autoHidden{false};
@@ -22,25 +26,16 @@ HHOOK g_keyboardHook = nullptr;
 bool g_keyDown[256] = {};
 bool g_swallowedDown[4] = {};  // 按下已被吞掉、等待配套抬起的鼠标按键
 
-struct PendingClick {
-    bool active = false;
-    uint64_t downTick = 0;
-    uint64_t deadline = 0;
-    POINT pt{};
-    bool woke = false;
-};
-PendingClick g_pendingClick;  // 单击/双击同键时暂缓的第一次单击
-
-struct LastDoubleTap {
-    bool valid = false;
-    uint64_t tick = 0;
-    POINT pt{};
-    MouseTrigger button = MouseTrigger::None;
-    bool woke = false;
-};
-LastDoubleTap g_lastDoubleTap;  // 仅双击键（无单击动作）的第一下记录
+TriggerResolver g_triggerResolver;  // 单击/双击状态机，仅在 UI 线程访问
 
 inline uint64_t Now() { return GetTickCount64(); }
+
+// 把钩子事件自带的 32 位时间戳换算到 GetTickCount64 时间轴，避免回调排队延迟影响双击边界判断
+inline uint64_t EventTick(DWORD eventTime) {
+    const uint64_t now = Now();
+    const DWORD elapsed = static_cast<DWORD>(now) - eventTime;
+    return now >= elapsed ? now - elapsed : 0;
+}
 
 // 自动隐藏或光标隐藏状态下，用一条合并后的消息立即通知主窗口处理输入
 inline void WakeOnInput() {
@@ -94,13 +89,12 @@ void CancelDeferredTimer() {
 }
 
 void ClearPendingClick() {
-    g_pendingClick = {};
+    g_triggerResolver.Reset();
     CancelDeferredTimer();
 }
 
 void ResetTriggerState() {
-    g_pendingClick = {};
-    g_lastDoubleTap = {};
+    g_triggerResolver.Reset();
     std::memset(g_swallowedDown, 0, sizeof(g_swallowedDown));
 }
 
@@ -111,64 +105,29 @@ void ArmDeferredTimer(uint64_t delayMs) {
     }
 }
 
+void SyncDeferredTimer() {
+    if (!g_triggerResolver.HasPending()) {
+        CancelDeferredTimer();
+        return;
+    }
+    const uint64_t delay = g_triggerResolver.MsUntilFlush(Now());
+    ArmDeferredTimer(delay == 0 ? 1 : delay);
+}
+
 void PostTrigger(bool doubleClick, bool woke) {
     if (HWND h = g_hwnd.load(std::memory_order_relaxed)) {
         PostMessageW(h, doubleClick ? WM_APP_TRIGGER_DOUBLE : WM_APP_TRIGGER, woke ? 1 : 0, 0);
     }
 }
 
-void EmitPendingSingle() {
-    if (!g_pendingClick.active) return;
-    const bool woke = g_pendingClick.woke;
-    ClearPendingClick();
-    PostTrigger(false, woke);
-}
-
-void HandleTriggerDown(MouseTrigger button, bool downIsSingle, bool downIsDouble, const MSLLHOOKSTRUCT* ms, bool woke) {
-    if (!downIsDouble) {
-        PostTrigger(false, woke);
-        return;
-    }
-    const UINT dcTime = GetDoubleClickTime();
-    const int dcW = GetSystemMetrics(SM_CXDOUBLECLK);
-    const int dcH = GetSystemMetrics(SM_CYDOUBLECLK);
-    const uint64_t now = Now();
-
-    if (downIsSingle) {
-        if (g_pendingClick.active) {
-            if (hooks::IsDoubleClickMatch(g_pendingClick.downTick, g_pendingClick.pt.x, g_pendingClick.pt.y, now, ms->pt.x,
-                                          ms->pt.y, dcTime, dcW, dcH)) {
-                const bool firstWoke = g_pendingClick.woke;
-                ClearPendingClick();
-                PostTrigger(true, firstWoke);
-                return;
-            }
-            // 上一按与这一按不构成双击，先按单击处理，再重新等待下一按
-            EmitPendingSingle();
-        }
-        g_pendingClick.active = true;
-        g_pendingClick.downTick = now;
-        g_pendingClick.deadline = now + dcTime;
-        g_pendingClick.pt = ms->pt;
-        g_pendingClick.woke = woke;
-        ArmDeferredTimer(dcTime);
-        return;
-    }
-
-    // 仅双击键：吞掉单击，不延迟等待；两次按下匹配时立即触发
-    if (g_lastDoubleTap.valid && g_lastDoubleTap.button == button &&
-        hooks::IsDoubleClickMatch(g_lastDoubleTap.tick, g_lastDoubleTap.pt.x, g_lastDoubleTap.pt.y, now, ms->pt.x, ms->pt.y,
-                                  dcTime, dcW, dcH)) {
-        const bool firstWoke = g_lastDoubleTap.woke;
-        g_lastDoubleTap = {};
-        PostTrigger(true, firstWoke);
-        return;
-    }
-    g_lastDoubleTap.valid = true;
-    g_lastDoubleTap.tick = now;
-    g_lastDoubleTap.pt = ms->pt;
-    g_lastDoubleTap.button = button;
-    g_lastDoubleTap.woke = woke;
+void HandleTriggerDown(MouseTrigger button, MouseTrigger single, MouseTrigger dbl, uint64_t eventTick,
+                       const MSLLHOOKSTRUCT* ms, bool woke) {
+    const TriggerOutcome out = g_triggerResolver.OnDown(
+        button, eventTick, ms->pt.x, ms->pt.y, woke, single, dbl, GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK),
+        GetSystemMetrics(SM_CYDOUBLECLK));
+    if (out.action == TriggerAction::Single) PostTrigger(false, out.woke);
+    else if (out.action == TriggerAction::Double) PostTrigger(true, out.woke);
+    SyncDeferredTimer();
 }
 
 LRESULT CALLBACK MouseProc(int nCode, WPARAM wp, LPARAM lp) {
@@ -191,7 +150,7 @@ LRESULT CALLBACK MouseProc(int nCode, WPARAM wp, LPARAM lp) {
                         g_lastInput.store(Now(), std::memory_order_relaxed);
                         const bool woke = g_autoHidden.load(std::memory_order_relaxed);
                         WakeOnInput();
-                        HandleTriggerDown(button, button == single, button == dbl, ms, woke);
+                        HandleTriggerDown(button, single, dbl, EventTick(ms->time), ms, woke);
                         return 1;  // 吞掉按下；中键同时避免自动滚动，X1/X2 避免前进后退
                     }
                 } else if (up && g_swallowedDown[idx]) {
@@ -296,39 +255,23 @@ uint64_t hooks::SystemLastInputTick() {
 
 void hooks::SetMouseTrigger(MouseTrigger trigger) {
     const int old = g_mouseTrigger.exchange(static_cast<int>(trigger), std::memory_order_relaxed);
-    if (old != static_cast<int>(trigger)) {
-        ClearPendingClick();
-        g_lastDoubleTap = {};
-    }
+    if (old != static_cast<int>(trigger)) ClearPendingClick();
 }
 
 void hooks::SetMouseDoubleTrigger(MouseTrigger trigger) {
     const int old = g_mouseDoubleTrigger.exchange(static_cast<int>(trigger), std::memory_order_relaxed);
-    if (old != static_cast<int>(trigger)) {
-        ClearPendingClick();
-        g_lastDoubleTap = {};
-    }
+    if (old != static_cast<int>(trigger)) ClearPendingClick();
 }
 
 void hooks::SetMouseTriggerActive(bool active) {
     g_mouseTriggerActive.store(active, std::memory_order_relaxed);
-    if (!active) {
-        ClearPendingClick();
-        g_lastDoubleTap = {};
-    }
+    if (!active) ClearPendingClick();
 }
 
 void hooks::FlushPendingClick() {
-    if (!g_pendingClick.active) {
-        CancelDeferredTimer();
-        return;
-    }
-    const uint64_t now = Now();
-    if (now < g_pendingClick.deadline) {
-        ArmDeferredTimer(g_pendingClick.deadline - now);
-        return;
-    }
-    EmitPendingSingle();
+    const TriggerOutcome out = g_triggerResolver.OnTimer(Now());
+    if (out.action == TriggerAction::Single) PostTrigger(false, out.woke);
+    SyncDeferredTimer();
 }
 
 void hooks::SetIdleInputMode(IdleInputMode mode) {

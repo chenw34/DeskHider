@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <iterator>
 
 #include "Config.h"
 
@@ -42,6 +43,163 @@ inline bool IsDoubleClickMatch(uint64_t firstTick, int firstX, int firstY, uint6
     const long long dy = static_cast<long long>(secondY) - firstY;
     return dx >= -halfW && dx <= halfW && dy >= -halfH && dy <= halfH;
 }
+
+// 鼠标触发键单击/双击判定参数
+constexpr UINT kSameKeyDoubleClickMs = 180;       // 同键单击+双击时的双击判定上限（不超过系统双击时间）
+constexpr uint64_t kDeferredFlushGraceMs = 20;    // 判定截止后再等一小段再执行单击，吸收消息调度抖动
+constexpr uint64_t kTriggerDebounceMs = 30;       // 同一触发键两次有效按下的最小间隔，过滤按键抖动
+constexpr int kTriggerDoubleClickMinHalfPx = 12;  // 侧键双击位置容差下限（系统默认仅约 ±2px）
+
+inline UINT TriggerDoubleClickWindowMs(MouseTrigger single, MouseTrigger dbl, UINT systemDoubleClickMs) {
+    if (single != MouseTrigger::None && single == dbl) {
+        return systemDoubleClickMs < kSameKeyDoubleClickMs ? systemDoubleClickMs : kSameKeyDoubleClickMs;
+    }
+    return systemDoubleClickMs;
+}
+
+inline int TriggerDoubleClickHalfSlop(int systemPx) {
+    const int half = systemPx > 0 ? systemPx / 2 : 0;
+    return half < kTriggerDoubleClickMinHalfPx ? kTriggerDoubleClickMinHalfPx : half;
+}
+
+inline bool IsTriggerDoubleClickMatch(uint64_t firstTick, int firstX, int firstY, uint64_t secondTick, int secondX,
+                                      int secondY, uint64_t maxMs, int halfW, int halfH) {
+    if (secondTick < firstTick || secondTick - firstTick > maxMs) return false;
+    const long long dx = static_cast<long long>(secondX) - firstX;
+    const long long dy = static_cast<long long>(secondY) - firstY;
+    return dx >= -halfW && dx <= halfW && dy >= -halfH && dy <= halfH;
+}
+
+enum class TriggerAction { None, Single, Double };
+struct TriggerOutcome {
+    TriggerAction action = TriggerAction::None;
+    bool woke = false;
+};
+
+// 鼠标触发键单击/双击解析器：纯逻辑，不依赖 Win32 消息，可单元测试。
+class TriggerResolver {
+public:
+    void Reset() {
+        pending_ = {};
+        lastDouble_ = {};
+        for (auto& accepted : hasAcceptedDown_) accepted = false;
+        for (auto& tick : lastAcceptedDown_) tick = 0;
+    }
+
+    TriggerOutcome OnDown(MouseTrigger button, uint64_t eventTick, int x, int y, bool woke, MouseTrigger single,
+                          MouseTrigger dbl, UINT systemDoubleClickMs, int systemDoubleWidth,
+                          int systemDoubleHeight) {
+        TriggerOutcome out;
+        const int idx = static_cast<int>(button);
+        if (button == MouseTrigger::None || idx < 1 || idx >= static_cast<int>(std::size(hasAcceptedDown_))) return out;
+
+        // 极短间隔内的重复按下视为按键抖动：忽略，但不打断已有的双击/待结算状态
+        if (hasAcceptedDown_[idx] && eventTick >= lastAcceptedDown_[idx] &&
+            eventTick - lastAcceptedDown_[idx] < kTriggerDebounceMs) {
+            return out;
+        }
+        const bool isSingle = button == single;
+        const bool isDouble = button == dbl;
+        if (!isSingle && !isDouble) return out;
+        hasAcceptedDown_[idx] = true;
+        lastAcceptedDown_[idx] = eventTick;
+
+        // 换了另一个触发键，不再让之前双击键的第一次按下参与后续匹配
+        if (lastDouble_.valid && lastDouble_.button != button) lastDouble_ = {};
+
+        const int halfW = TriggerDoubleClickHalfSlop(systemDoubleWidth);
+        const int halfH = TriggerDoubleClickHalfSlop(systemDoubleHeight);
+        const UINT windowMs = TriggerDoubleClickWindowMs(single, dbl, systemDoubleClickMs);
+
+        if (isSingle && isDouble) {
+            if (pending_.active) {
+                if (pending_.button == button &&
+                    IsTriggerDoubleClickMatch(pending_.downTick, pending_.x, pending_.y, eventTick, x, y, windowMs,
+                                              halfW, halfH)) {
+                    out.action = TriggerAction::Double;
+                    out.woke = pending_.woke;
+                    pending_ = {};
+                    return out;
+                }
+                // 第二次按下不构成双击：先把上一次按单击结算
+                out.action = TriggerAction::Single;
+                out.woke = pending_.woke;
+                pending_ = {};
+            }
+            pending_.active = true;
+            pending_.button = button;
+            pending_.downTick = eventTick;
+            pending_.flushAt = eventTick + windowMs + kDeferredFlushGraceMs;
+            pending_.x = x;
+            pending_.y = y;
+            pending_.woke = woke;
+            return out;
+        }
+
+        if (isSingle) {
+            out.action = TriggerAction::Single;
+            out.woke = woke;
+            return out;
+        }
+
+        // 仅双击键：第一次按下静默记录，匹配时立即触发双击
+        if (lastDouble_.valid && lastDouble_.button == button &&
+            IsTriggerDoubleClickMatch(lastDouble_.tick, lastDouble_.x, lastDouble_.y, eventTick, x, y, windowMs, halfW,
+                                      halfH)) {
+            out.action = TriggerAction::Double;
+            out.woke = lastDouble_.woke;
+            lastDouble_ = {};
+            return out;
+        }
+        lastDouble_.valid = true;
+        lastDouble_.button = button;
+        lastDouble_.tick = eventTick;
+        lastDouble_.x = x;
+        lastDouble_.y = y;
+        lastDouble_.woke = woke;
+        return out;
+    }
+
+    bool HasPending() const { return pending_.active; }
+
+    uint64_t MsUntilFlush(uint64_t now) const {
+        if (!pending_.active) return 0;
+        return now >= pending_.flushAt ? 0 : pending_.flushAt - now;
+    }
+
+    TriggerOutcome OnTimer(uint64_t now) {
+        TriggerOutcome out;
+        if (!pending_.active || now < pending_.flushAt) return out;
+        out.action = TriggerAction::Single;
+        out.woke = pending_.woke;
+        pending_ = {};
+        return out;
+    }
+
+private:
+    struct PendingClick {
+        bool active = false;
+        MouseTrigger button = MouseTrigger::None;
+        uint64_t downTick = 0;
+        uint64_t flushAt = 0;
+        int x = 0;
+        int y = 0;
+        bool woke = false;
+    };
+    struct LastDoubleTap {
+        bool valid = false;
+        MouseTrigger button = MouseTrigger::None;
+        uint64_t tick = 0;
+        int x = 0;
+        int y = 0;
+        bool woke = false;
+    };
+
+    PendingClick pending_;
+    LastDoubleTap lastDouble_;
+    bool hasAcceptedDown_[4] = {};
+    uint64_t lastAcceptedDown_[4] = {};
+};
 
 // 在调用线程（需要消息循环）安装 WH_MOUSE_LL + WH_KEYBOARD_LL。
 // 钩子回调只做原子写与 PostMessage，绝不阻塞系统输入。
