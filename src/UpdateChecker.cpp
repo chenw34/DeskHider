@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cwchar>
 #include <string>
 
 namespace {
@@ -12,7 +13,10 @@ namespace {
 constexpr size_t kMaxResponseBytes = 512 * 1024;
 constexpr wchar_t kApiHost[] = L"api.github.com";
 constexpr wchar_t kApiPath[] = L"/repos/chenw34/DeskHider/releases/latest";
+constexpr wchar_t kReleasePageHost[] = L"github.com";
+constexpr wchar_t kReleasePageLatestPath[] = L"/chenw34/DeskHider/releases/latest";
 constexpr wchar_t kReleaseUrlPrefix[] = L"https://github.com/chenw34/DeskHider/";
+constexpr wchar_t kReleaseTagUrlPrefix[] = L"https://github.com/chenw34/DeskHider/releases/tag/";
 
 void SkipWs(const std::string& s, size_t& i) {
     while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
@@ -302,7 +306,10 @@ bool update::ParseLatestReleaseJson(const std::string& json, ReleaseInfo& out) {
     return true;
 }
 
-std::string update::FetchLatestReleaseJson(const std::wstring& version, std::wstring& error) {
+namespace {
+
+std::string FetchLatestReleaseJsonImpl(const std::wstring& version, std::wstring& error, bool& rateLimited) {
+    rateLimited = false;
     error.clear();
     const std::wstring userAgent = L"DeskHider/" + version;
     InternetHandle session;
@@ -355,7 +362,10 @@ std::string update::FetchLatestReleaseJson(const std::wstring& version, std::wst
     }
     if (status != 200) {
         error = L"GitHub API 返回 HTTP " + std::to_wstring(status);
-        if (status == 403 || status == 429) error += L"（可能触发访问频率限制）";
+        if (status == 403 || status == 429) {
+            rateLimited = true;
+            error += L"（可能触发访问频率限制）";
+        }
         return {};
     }
 
@@ -384,6 +394,104 @@ std::string update::FetchLatestReleaseJson(const std::wstring& version, std::wst
     return body;
 }
 
+bool FetchLatestReleaseLocation(const std::wstring& version, std::wstring& location, std::wstring& error) {
+    error.clear();
+    location.clear();
+    const std::wstring userAgent = L"DeskHider/" + version;
+    InternetHandle session;
+    session.h = WinHttpOpen(userAgent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                            WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session.h) {
+        error = WinError(L"初始化 WinHTTP 失败", GetLastError());
+        return false;
+    }
+    WinHttpSetTimeouts(session.h, 3000, 3000, 3000, 5000);
+
+    InternetHandle connect;
+    connect.h = WinHttpConnect(session.h, kReleasePageHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!connect.h) {
+        error = WinError(L"连接 GitHub Release 页面失败", GetLastError());
+        return false;
+    }
+
+    InternetHandle request;
+    request.h = WinHttpOpenRequest(connect.h, L"GET", kReleasePageLatestPath, nullptr, WINHTTP_NO_REFERER,
+                                   WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!request.h) {
+        error = WinError(L"创建 Release 页面请求失败", GetLastError());
+        return false;
+    }
+    // 默认策略会自动跟随 302，导致拿不到 Location；禁用重定向后自行解析跳转地址
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
+        error = WinError(L"设置 Release 页面重定向策略失败", GetLastError());
+        return false;
+    }
+
+    const std::wstring headers = L"User-Agent: " + userAgent + L"\r\nAccept: text/html\r\n";
+    if (!WinHttpAddRequestHeaders(request.h, headers.c_str(), static_cast<DWORD>(-1),
+                                  WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE)) {
+        error = WinError(L"设置 Release 页面请求头失败", GetLastError());
+        return false;
+    }
+    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+        error = WinError(L"发送 Release 页面请求失败", GetLastError());
+        return false;
+    }
+    if (!WinHttpReceiveResponse(request.h, nullptr)) {
+        error = WinError(L"读取 Release 页面响应失败", GetLastError());
+        return false;
+    }
+
+    DWORD status = 0;
+    DWORD statusSize = sizeof(status);
+    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+        error = WinError(L"读取 Release 页面 HTTP 状态码失败", GetLastError());
+        return false;
+    }
+    if (status < 300 || status >= 400) {
+        error = L"GitHub Release 页面返回 HTTP " + std::to_wstring(status);
+        return false;
+    }
+
+    wchar_t buf[1024] = {};
+    DWORD size = sizeof(buf);
+    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, buf, &size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        error = WinError(L"读取 Release 页面跳转地址失败", GetLastError());
+        return false;
+    }
+    location.assign(buf);
+    if (location.empty()) {
+        error = L"GitHub Release 页面未返回跳转地址";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::string update::FetchLatestReleaseJson(const std::wstring& version, std::wstring& error) {
+    bool rateLimited = false;
+    return FetchLatestReleaseJsonImpl(version, error, rateLimited);
+}
+
+bool update::ParseLatestReleaseLocation(const std::wstring& location, ReleaseInfo& out) {
+    std::wstring url = location;
+    while (!url.empty() && (url.back() == L'\r' || url.back() == L'\n' || url.back() == L' ' || url.back() == L'\t')) {
+        url.pop_back();
+    }
+    if (url.rfind(kReleaseTagUrlPrefix, 0) != 0) return false;
+    std::wstring tag = url.substr(std::wcslen(kReleaseTagUrlPrefix));
+    const size_t cut = tag.find_first_of(L"?#");
+    if (cut != std::wstring::npos) tag.resize(cut);
+    if (tag.empty() || tag.find(L'/') != std::wstring::npos) return false;
+    out.tagName = tag;
+    out.htmlUrl = kReleaseTagUrlPrefix + tag;
+    return true;
+}
+
 update::CheckResult update::CheckLatestRelease(const std::wstring& currentVersion) {
     CheckResult result;
     result.currentVersion = currentVersion;
@@ -394,19 +502,35 @@ update::CheckResult update::CheckLatestRelease(const std::wstring& currentVersio
     }
 
     std::wstring fetchError;
-    const std::string json = FetchLatestReleaseJson(currentVersion, fetchError);
-    if (!fetchError.empty()) {
-        result.error = fetchError;
-        return result;
-    }
+    bool rateLimited = false;
+    const std::string json = FetchLatestReleaseJsonImpl(currentVersion, fetchError, rateLimited);
     ReleaseInfo info;
-    if (!ParseLatestReleaseJson(json, info)) {
-        result.error = L"无法解析更新信息";
-        return result;
-    }
-    if (info.htmlUrl.rfind(kReleaseUrlPrefix, 0) != 0) {
-        result.error = L"更新链接不是本仓库的 GitHub Release 地址";
-        return result;
+    if (!fetchError.empty()) {
+        if (!rateLimited) {
+            result.error = fetchError;
+            return result;
+        }
+        // API 配额耗尽：回退到 Releases 页面 302 跳转，不消耗 API 配额
+        std::wstring location;
+        std::wstring fallbackError;
+        if (!FetchLatestReleaseLocation(currentVersion, location, fallbackError)) {
+            result.error = fetchError + L"；" + fallbackError;
+            return result;
+        }
+        if (!ParseLatestReleaseLocation(location, info)) {
+            result.error = L"Release 页面跳转地址无法识别";
+            return result;
+        }
+        result.usedFallback = true;
+    } else {
+        if (!ParseLatestReleaseJson(json, info)) {
+            result.error = L"无法解析更新信息";
+            return result;
+        }
+        if (info.htmlUrl.rfind(kReleaseUrlPrefix, 0) != 0) {
+            result.error = L"更新链接不是本仓库的 GitHub Release 地址";
+            return result;
+        }
     }
     int latestParts[3] = {0, 0, 0};
     if (!ParseVersion(info.tagName, latestParts)) {

@@ -721,8 +721,9 @@ void App::HandleUpdateResult(const update::CheckResult& result, HWND owner, bool
         MessageBoxW(messageOwner, text.c_str(), L"DeskHider", MB_ICONWARNING | MB_OK);
         return;
     }
-    logger::Info(L"Update check completed: current=%ls latest=%ls update=%d automatic=%d", current.c_str(),
-                 result.latestVersion.c_str(), result.hasUpdate ? 1 : 0, autoCheck ? 1 : 0);
+    logger::Info(L"Update check completed: current=%ls latest=%ls update=%d source=%ls automatic=%d",
+                 current.c_str(), result.latestVersion.c_str(), result.hasUpdate ? 1 : 0,
+                 result.usedFallback ? L"release-page" : L"api", autoCheck ? 1 : 0);
     if (!result.hasUpdate) {
         if (autoCheck) return;  // 自动检查仅在有新版本时提示
         const std::wstring text = L"当前已是最新版本：" + current;

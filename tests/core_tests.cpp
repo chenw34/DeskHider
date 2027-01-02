@@ -772,6 +772,17 @@ static void TestUpdateLogic() {
     CHECK(escaped.htmlUrl == L"https://github.com/chenw34/DeskHider/releases/tag/v0.4.0");
     CHECK(!ParseLatestReleaseJson("{\"tag_name\":\"v0.4.0\"}", escaped));
     CHECK(!ParseLatestReleaseJson("not json", escaped));
+
+    ReleaseInfo loc;
+    CHECK(ParseLatestReleaseLocation(L"https://github.com/chenw34/DeskHider/releases/tag/v0.4.1", loc));
+    CHECK(loc.tagName == L"v0.4.1");
+    CHECK(loc.htmlUrl == L"https://github.com/chenw34/DeskHider/releases/tag/v0.4.1");
+    CHECK(ParseLatestReleaseLocation(L"https://github.com/chenw34/DeskHider/releases/tag/v0.4.1?x=1#top\r\n", loc));
+    CHECK(loc.tagName == L"v0.4.1");
+    CHECK(!ParseLatestReleaseLocation(L"https://evil.example/chenw34/DeskHider/releases/tag/v0.4.1", loc));
+    CHECK(!ParseLatestReleaseLocation(L"https://github.com/other/DeskHider/releases/tag/v0.4.1", loc));
+    CHECK(!ParseLatestReleaseLocation(L"https://github.com/chenw34/DeskHider/releases/tag/", loc));
+    CHECK(!ParseLatestReleaseLocation(L"https://github.com/chenw34/DeskHider/releases/tag/v0.4.1/extra", loc));
 }
 
 int main() {

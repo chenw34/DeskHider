@@ -517,6 +517,10 @@ bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, A
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = DlgProc;
     wc.hInstance = hInst;
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                               LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
     wc.lpszClassName = kDlgClass;
@@ -528,8 +532,9 @@ bool ShowSettingsDialog(HINSTANCE hInst, HWND owner, const AppConfig& current, A
     const HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     const UINT monitorDpi = DpiForMonitor(mon);
 
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    const DWORD exStyle = WS_EX_DLGMODALFRAME;
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    // 显式加入任务栏：窗口 owner 是隐藏的主消息窗口，默认不会生成任务栏按钮
+    const DWORD exStyle = WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW;
     RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     MONITORINFO mi{sizeof(mi)};
     if (GetMonitorInfoW(mon, &mi)) work = mi.rcWork;
